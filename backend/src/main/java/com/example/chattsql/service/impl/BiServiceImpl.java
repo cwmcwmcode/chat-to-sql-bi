@@ -8,6 +8,7 @@ import com.example.chattsql.exception.SchemaMetadataEmptyException;
 import com.example.chattsql.mapper.BiDatabaseSchemaMapper;
 import com.example.chattsql.sandbox.SqlSecuritySandbox;
 import com.example.chattsql.service.BiService;
+import com.example.chattsql.utils.BiSanitizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.ChatClient;
@@ -67,10 +68,12 @@ public class BiServiceImpl implements BiService {
             throw new IllegalStateException("大模型未返回任何内容");
         }
 
-        String generatedSql = extractSql(rawAnswer);
+        String generatedSql = BiSanitizer.extractSql(rawAnswer);
         // 安全闭环：任何模型输出都必须经过 AST 沙箱，不安全直接抛 SecurityException
         String safeSql = sandbox.checkAndModifySql(generatedSql);
-        String chartType = adviseChartType(safeSql);
+        // 模型若返回过 JSON 图表配置则优先采用，否则走确定性规则
+        String modelChartType = BiSanitizer.extractChartType(rawAnswer);
+        String chartType = modelChartType != null ? modelChartType : adviseChartType(safeSql);
         log.info("SQL 安全校验通过，最终 SQL：{}", safeSql);
 
         return new GenSqlResponse(
@@ -214,24 +217,6 @@ public class BiServiceImpl implements BiService {
                 【可用 Schema】
                 %s
                 """.formatted(schemaText);
-    }
-
-    /**
-     * 清洗模型输出：去除代码块围栏、前置说明与结尾分号。
-     */
-    private String extractSql(String rawAnswer) {
-        String sql = rawAnswer.trim()
-                .replaceAll("(?is)^```[a-z]*\\s*", "")
-                .replaceAll("(?is)```$", "")
-                .trim();
-        int selectIndex = sql.toLowerCase(Locale.ROOT).indexOf("select");
-        if (selectIndex > 0) {
-            sql = sql.substring(selectIndex);
-        }
-        while (sql.endsWith(";")) {
-            sql = sql.substring(0, sql.length() - 1).trim();
-        }
-        return sql;
     }
 
     /**

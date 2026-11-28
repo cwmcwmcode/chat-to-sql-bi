@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 | --- | --- |
 | 归档编号 | `PL-20261128-01` |
-| 阶段 | 阶段一：SDD 数据建模与契约设计（规范先行，不写业务代码）<br/>阶段二：TDD SQL 安全沙箱（测试先行，JSqlParser AST 校验，绿脸通过）<br/>阶段三：Integration 整合（Spring AI + Schema RAG + 安全闭环）<br/>阶段四：DDD 前端（Vue 3 + Tailwind + ECharts 大屏布局） |
+| 阶段 | 阶段一：SDD 数据建模与契约设计（规范先行，不写业务代码）<br/>阶段二：TDD SQL 安全沙箱（测试先行，JSqlParser AST 校验，绿脸通过）<br/>阶段三：Integration 整合（Spring AI + Schema RAG + 安全闭环）<br/>阶段四：DDD 前端（Vue 3 + Tailwind + ECharts 大屏布局）<br/>阶段五：E2E 端到端质检（输出清洗、样例数据预置） |
 | 交互时间 | 2026-11-28 |
-| 参与方 | 用户（产品/架构决策） · AI（资深企业级架构师 / 安全架构师 / 后端专家 / 前端架构师角色） |
-| 产出物 | 阶段一：`docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/API.md`、`backend/src/main/resources/schema.sql`<br/>阶段二：`backend/pom.xml`、`SqlSecuritySandbox.java`、`SqlSecuritySandboxTest.java`、`backend/.gitignore`<br/>阶段三：`application.yml`、`.env.example`、`ChatToSqlBiApplication.java`、`BiService` / `BiServiceImpl`、`BiController`、DTO / Entity / Mapper<br/>阶段四：`frontend/` 工程骨架、`Sidebar.vue`、`ChatWorkspace.vue`、`EChartsWidget.vue`、`api/bi.ts`、Tailwind / PostCSS / Vite 配置 |
+| 参与方 | 用户（产品/架构决策） · AI（资深企业级架构师 / 安全架构师 / 后端专家 / 前端架构师 / 全栈 QA 角色） |
+| 产出物 | 阶段一：`docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/API.md`、`backend/src/main/resources/schema.sql`<br/>阶段二：`backend/pom.xml`、`SqlSecuritySandbox.java`、`SqlSecuritySandboxTest.java`、`backend/.gitignore`<br/>阶段三：`application.yml`、`.env.example`、`ChatToSqlBiApplication.java`、`BiService` / `BiServiceImpl`、`BiController`、DTO / Entity / Mapper<br/>阶段四：`frontend/` 工程骨架、`Sidebar.vue`、`ChatWorkspace.vue`、`EChartsWidget.vue`、`api/bi.ts`、Tailwind / PostCSS / Vite 配置<br/>阶段五：`utils/BiSanitizer.java`、`BiSanitizerTest.java`、`BiChatHistory` Entity / Mapper、`config/BiSampleDataInitializer.java` |
 | 归档目的 | 可追溯：保留原始指令、设计意图与 AI 行为边界，作为后续阶段（工程骨架、RAG、执行与图表链路）的输入依据 |
 
 ---
@@ -335,7 +335,79 @@ NL2SQL 类系统的失败点很少在"能不能生成 SQL"，而在 **"生成的
 
 ---
 
-## 9. 变更记录
+## 9. 阶段五：E2E 阶段执行记录（端到端质检、输出清洗与样例预置）
+
+### 9.1 原始 Prompt 要点
+
+> 角色：全栈 QA 专家与数据架构师。进入【项目一第五阶段：E2E 阶段（端到端质检、去 JSON 化清洗与样例数据注入）】。
+>
+> - 编写鲁棒的全链路输出脱敏 / 去 JSON 化过滤器：模型返回 Markdown 代码块包裹的 JSON（如 `{"chartType":"bar"}`）或非标准格式时，通过正则 + JSON 解析器剥离并容错；
+> - 编写开箱即用的初始化灌库脚本 / 组件，在启动或初始化时注入 5 组经典 BI 问答样例（用户数趋势、渠道金额、商品库存退货、7 日活跃分布、高价值用户客单与复购）；
+> - 确保克隆仓库后本地数据库即有可用测试数据；
+> - 更新 `docs/PROMPT_LOG.md`，提交并推送 `e2e: add output sanitizer, seed 5 bi sample datasets and update prompt log`。
+
+### 9.2 输出清洗器（BiSanitizer）
+
+| 能力 | 方法 | 规则 |
+| --- | --- | --- |
+| SQL 提取 | `extractSql` | 优先取含 `SELECT` 的代码块 → 否则合并围栏内容 / 全文 → 剥离 JSON 对象 → 从首个 `SELECT` 截断 → 去控制字符、BOM、结尾分号 |
+| 图表类型提取 | `extractChartType` | 花括号配对扫描（跳过字符串与转义）定位 JSON 对象，兼容 `chartType` / `chart_type`，仅接受 `line/bar/pie/stat/table` |
+| 文本清洗 | `sanitizeText` | 展开代码围栏（保留围栏外文本）、移除 JSON 对象、清理控制字符、压缩连续空格与空行 |
+| JSON 剥离 | `removeJsonObjects` | 对每个 `{...}` 尝试 `JSONUtil.parseObj`，成功即移除；字符串内花括号不参与配对 |
+
+接入点：`BiServiceImpl.generateSql` 统一改用 `BiSanitizer.extractSql` 提取 SQL；模型若返回图表 JSON 则优先采用其 `chartType`，否则回退到确定性规则 `adviseChartType`。清洗后的 SQL 仍必须通过 `SqlSecuritySandbox.checkAndModifySql`，安全闭环不变。
+
+### 9.3 样例数据预置
+
+| 项 | 说明 |
+| --- | --- |
+| 组件 | `config/BiSampleDataInitializer`（`ApplicationRunner`） |
+| 幂等策略 | Schema 按 `(table_name, column_name)`、对话按 `user_question` 查重，已存在则跳过 |
+| 样例数量 | 5 条问答 + 17 条 Schema 元数据（`dwd_order` / `dim_channel` / `dim_product` / `dws_user_visit` / `dws_user_value`） |
+| 数据内容 | 每条样例含自然语言问题、已通过沙箱的 SQL、`execution_result` JSON（columns / rows / rowCount / elapsedMs）、`chart_type` |
+| 容错 | 数据库不可用或未执行 `schema.sql` 时仅记录 WARN，不阻断应用启动 |
+| 存储 | 沿用项目既有 MySQL（`chat_to_sql_bi.bi_chat_history` / `bi_database_schema`）；Prompt 中的 SQLite 与本项目技术栈不符，未引入第二套存储 |
+
+### 9.4 验证结果
+
+```text
+[INFO] Tests run: 1,  Failures: 0 -- DeepSeekIntegrationTest
+[INFO] Tests run: 5,  Failures: 0 -- SqlSecuritySandboxTest
+[INFO] Tests run: 6,  Failures: 0 -- BiSanitizerTest
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+```
+
+独立端口（8099）启动验证：
+
+```text
+Tomcat started on port 8099 (http)
+Started ChatToSqlBiApplication in 4.768 seconds
+BiSampleDataInitializer : BI 样例数据初始化完成：Schema 元数据 +17 条，对话样例 +5 条
+```
+
+数据库复核：`bi_database_schema = 21`（含既有 `sys_user` 4 条）、`bi_chat_history = 5`、`sys_user = 5`。重复启动后数量不变（幂等）。
+
+### 9.5 问题与修复
+
+| 问题 | 处理 |
+| --- | --- |
+| 首轮单测 `sanitizeText` 失败：`unwrapFences` 只拼接了围栏内容，丢失围栏外文本 | 改用 `Matcher.appendReplacement / appendTail` 原位替换，保留上下文后通过 |
+| PowerShell 下 `Invoke-RestMethod` 无 `-Encoding` 参数 | 改用 UTF-8 字节数组作为请求体完成联调 |
+| 后端运行实例为旧代码 | 通过独立端口 8099 启动新 jar 验证初始化器，验证后停止进程 |
+
+### 9.6 遗留项
+
+| 项 | 状态 |
+| --- | --- |
+| 样例历史的前端回放（`GET /api/bi/history`） | 待实现，当前前端侧边栏仍为演示数据 |
+| 真实结果集执行与图表数据装配 | 待实现，`execution_result` 已按目标结构预置 |
+| SSE 流式契约 | 待实现 |
+| 样例业务表（`dwd_order` 等）仅有元数据、无物理表 | 属测试语料；执行器接入后需补物理表或改为只读目标库 |
+
+---
+
+## 10. 变更记录
 
 | 日期 | 版本 | 变更内容 | 变更人 |
 | --- | --- | --- | --- |
@@ -344,3 +416,4 @@ NL2SQL 类系统的失败点很少在"能不能生成 SQL"，而在 **"生成的
 | 2026-11-28 | v1.2.0 | 录入阶段二 TDD 执行过程（红/绿脸证据、AST 实现要点、偏差说明、遗留项）；统一沙箱口径为"允许标准 SELECT、无分页自动 LIMIT 100、严格拦截非 SELECT 写操作" | 用户 + AI |
 | 2026-11-28 | v1.3.0 | 录入阶段三 Integration 执行过程：Spring AI 0.8.1 + DeepSeek 配置、Schema RAG 召回、强约束 Prompt、`checkAndModifySql` 安全闭环、`POST /api/bi/gen-sql` 同步接口；记录 SSE 契约偏差与模拟执行状态 | 用户 + AI |
 | 2026-11-28 | v1.4.0 | 录入阶段四 DDD 前端执行过程：Vue 3 + TS + Tailwind + Element Plus 工程骨架、锁定视口布局、Sidebar / ChatWorkspace / EChartsWidget 组件拆分、Axios 联调封装；TypeScript 检查与生产构建通过 | 用户 + AI |
+| 2026-11-28 | v1.5.0 | 录入阶段五 E2E 执行过程：`BiSanitizer` 输出清洗（代码围栏 / JSON / 控制字符）、`BiSampleDataInitializer` 幂等预置 5 组 BI 样例与 17 条 Schema 元数据；12 个单元测试全绿，独立端口启动验证灌库成功 | 用户 + AI |
