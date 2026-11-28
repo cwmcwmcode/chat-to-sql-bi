@@ -147,6 +147,8 @@ sequenceDiagram
 
 ## 3. SQL 安全校验管线（SqlGuard）
 
+> **统一口径（阶段二定稿）**：允许标准 `SELECT` 查询，但针对无分页的查询自动追加 `LIMIT 100` 兜底，严格拦截非 `SELECT` 的写操作。以下管线为该口径的完整展开，校验器为纯静态（不触库），任何执行路径均不可绕过。
+
 ```mermaid
 flowchart TD
     S["候选 SQL"] --> N0{"空值 / 长度超过 8KB?"}
@@ -158,9 +160,10 @@ flowchart TD
     N3 -->|否| R2["拒绝: WRITE_OPERATION_FORBIDDEN<br/>(DROP/DELETE/UPDATE/INSERT/...)"]
     N3 -->|是| N4{"访问系统库?<br/>information_schema / mysql / sys"}
     N4 -->|是| R3["拒绝: SYSTEM_SCHEMA_FORBIDDEN"]
-    N4 -->|否| N5{"含 SELECT * ?"}
-    N5 -->|是| R4["拒绝: STAR_SELECT_FORBIDDEN<br/>（改写为显式字段）"]
+    N4 -->|否| N5{"是否为 SELECT * ?"}
+    N5 -->|是| A0["标记 FIELD_EXPANSION<br/>（放行前展开为显式字段，不阻断）"]
     N5 -->|否| N6{"结构约束超限?<br/>JOIN 超过 5 / 子查询超过 2 层 / UNION / FOR UPDATE"}
+    A0 --> N6
     N6 -->|是| R5["拒绝: STRUCTURE_LIMIT_EXCEEDED"]
     N6 -->|否| N7{"引用字段是否在召回 Schema 内?"}
     N7 -->|否| R6["拒绝: UNKNOWN_COLUMN<br/>→ 触发一次重新生成"]
@@ -175,7 +178,6 @@ flowchart TD
     R1 --> LOG
     R2 --> LOG
     R3 --> LOG
-    R4 --> LOG
     R5 --> LOG
     R6 --> LOG
 ```

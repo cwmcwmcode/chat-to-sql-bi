@@ -48,7 +48,7 @@
   1. 写操作拦截：DELETE / UPDATE / INSERT / DROP / TRUNCATE / ALTER / CREATE / REPLACE / GRANT / MERGE
   2. 绕过变体：大小写混写（dElEtE）、SQL 注释穿插（DE/**/LETE）、多语句（SELECT 1; DROP TABLE x）、
      写操作藏在子查询 / CTE 中、`FOR UPDATE` 加锁读
-  3. 结构限制：SELECT *、JOIN 超过 5 张表、子查询嵌套超过 2 层、UNION 拼接、访问 information_schema / mysql / sys
+  3. 结构限制：SELECT *（允许，但必须自动追加 LIMIT 100，可选展开为显式字段）、JOIN 超过 5 张表、子查询嵌套超过 2 层、UNION 拼接、访问 information_schema / mysql / sys
   4. LIMIT 兜底：无 LIMIT 自动追加 100；LIMIT 500 改写为 100；LIMIT 10 原样保留；LIMIT 在子查询内的情形
   5. 字段白名单：引用未登记字段触发 UNKNOWN_COLUMN；仅引用召回字段时放行
   6. 解析失败：语法错误 SQL、超长 SQL（超过 8KB）、空字符串

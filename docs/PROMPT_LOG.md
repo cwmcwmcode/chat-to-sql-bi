@@ -1,13 +1,13 @@
-# Prompt 归档日志 — 阶段一：SDD 数据建模与契约设计
+# Prompt 归档日志 — 阶段一 ~ 阶段二：SDD 契约设计与 TDD 安全沙箱落地
 
 | 项目 | 内容 |
 | --- | --- |
 | 归档编号 | `PL-20261128-01` |
-| 阶段 | 阶段一：SDD 数据建模与契约设计（规范先行，不写业务代码） |
+| 阶段 | 阶段一：SDD 数据建模与契约设计（规范先行，不写业务代码）<br/>阶段二：TDD SQL 安全沙箱（测试先行，JSqlParser AST 校验，绿脸通过） |
 | 交互时间 | 2026-11-28 |
-| 参与方 | 用户（产品/架构决策） · AI（资深企业级架构师角色） |
-| 产出物 | `docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/API.md`、`backend/src/main/resources/schema.sql` |
-| 归档目的 | 可追溯：保留原始指令、设计意图与 AI 行为边界，作为后续阶段（工程骨架、TDD 实现）的输入依据 |
+| 参与方 | 用户（产品/架构决策） · AI（资深企业级架构师 / 安全架构师角色） |
+| 产出物 | `docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/API.md`、`backend/src/main/resources/schema.sql`、`backend/pom.xml`、`backend/src/main/java/com/example/chattsql/sandbox/SqlSecuritySandbox.java`、`backend/src/test/java/com/example/chattsql/sandbox/SqlSecuritySandboxTest.java`、`backend/.gitignore` |
+| 归档目的 | 可追溯：保留原始指令、设计意图与 AI 行为边界，作为后续阶段（工程骨架、RAG、执行与图表链路）的输入依据 |
 
 ---
 
@@ -125,8 +125,94 @@ NL2SQL 类系统的失败点很少在"能不能生成 SQL"，而在 **"生成的
 
 ---
 
-## 6. 变更记录
+## 6. 阶段二：TDD 阶段执行记录（SQL 安全静态沙箱与 AST 拦截器）
+
+### 6.1 原始 Prompt 要点
+
+> 角色：严谨的安全架构师。进入【阶段二：TDD 阶段】，攻克『SQL 安全静态沙箱与 AST 语法树拦截器』，按 TDD 原则必须先编写单元测试。
+>
+> - 初始化 `backend` 的 `pom.xml`：Spring Boot 3.2+、MyBatis-Plus、MySQL 驱动、Lombok、JUnit 5，以及核心依赖 JSqlParser（用于精准解析 SQL 的 AST）。
+> - 编写 `SqlSecuritySandboxTest`：
+>   - 测试项 A：`DELETE FROM sys_user;` / `DROP TABLE bi_database_schema;` 必须判定不安全；
+>   - 测试项 B：`SELECT * FROM bi_chat_history; DROP TABLE sys_user;` 必须识别并拦截分号多语句组合攻击；
+>   - 测试项 C：无分页的 `SELECT * FROM bi_database_schema;` 放行时必须自动追加 `LIMIT 100`；
+>   - 测试项 D：`SELECT id, comment FROM bi_database_schema WHERE table_name = 'sys_user';` 必须安全放行。
+> - 运行 `mvn test`，此时应为红脸；随后编写沙箱实现，直到 `BUILD SUCCESS / PASSED` 绿脸。
+
+### 6.2 执行时间线
+
+| 步骤 | 动作 | 结果 |
+| --- | --- | --- |
+| 1 | 初始化 `backend/pom.xml`（Boot 3.2.5 + MyBatis-Plus 3.5.7 + JSqlParser 4.9 + JUnit 5） | 依赖解析与编译链路通过 |
+| 2 | 先写测试 `SqlSecuritySandboxTest`（A/B/C/D 共 5 次执行） | **红脸**：`Tests run: 5, Failures: 0, Errors: 5`，全部 `UnsupportedOperationException` |
+| 3 | 契约冲突裁决：测试项 C 要求放行 `SELECT *`，与初版 PRD「禁止 `SELECT *`」冲突 | 用户裁决：**放开 `SELECT *`**，同步修订 PRD / ARCHITECTURE / API |
+| 4 | 实现 `SqlSecuritySandbox`（JSqlParser AST 解析 + 白名单 + 多语句拦截 + LIMIT 兜底） | 编译通过，修正 `Statements#getStatements()` 过时 API 告警 |
+| 5 | `mvn clean test` 复跑 | **绿脸**：`Tests run: 5, Failures: 0, Errors: 0, Skipped: 0`，`BUILD SUCCESS`，无编译告警 |
+| 6 | Git 归档与推送 | 提交 `9f085bf`，已推送 `origin/main` |
+
+### 6.3 测试用例矩阵（先行的验收基线）
+
+| 编号 | 输入 SQL | 期望 `safe` | 关键断言 |
+| --- | --- | --- | --- |
+| A-1 | `DELETE FROM sys_user;` | `false` | `finalSql=null`、`rejectReason` 非空 |
+| A-2 | `DROP TABLE bi_database_schema;` | `false` | 同上 |
+| B | `SELECT * FROM bi_chat_history; DROP TABLE sys_user;` | `false` | 整体拦截，不得只校验第一条 |
+| C | `SELECT * FROM bi_database_schema;` | `true` | `finalSql` 以 `LIMIT 100` 结尾，`LIMIT` 仅出现一次 |
+| D | `SELECT id, comment FROM bi_database_schema WHERE table_name = 'sys_user';` | `true` | 保留 `WHERE` 与 `sys_user`，无拒绝原因，附带 `LIMIT 100` |
+
+### 6.4 实现要点（JSqlParser 4.9）
+
+| 规则 | 实现 |
+| --- | --- |
+| 语句类型白名单 | `CCJSqlParserUtil.parseStatements` 解析 AST；单条语句必须 `instanceof Select`，其余类型（Delete/Update/Drop/Truncate/Insert 等）直接拒绝 |
+| 多语句攻击 | 以 AST 语句数量 `size() > 1` 判定，而非裸字符串包含 `;`，避免误杀字符串字面量中的分号 |
+| LIMIT 兜底 | 无 `Limit` 时 `Select#setLimit(new Limit().withRowCount(new LongValue(100)))`；已有数值型 LIMIT 大于 100 时改写为 100 |
+| 解析失败 | 捕获 `JSQLParserException` 归入拒绝状态，不向调用方抛未受控异常 |
+| 防时间差 | 放行时返回 `select.toString()` 的 AST 重新序列化结果，注释、尾部分号与残留片段被丢弃，保证"校验内容 = 执行内容" |
+
+### 6.5 与指令的偏差及原因
+
+| 偏差 | 原因 |
+| --- | --- |
+| 拦截时返回 `safe=false` 状态，而非直接抛出 `SecurityException` | 阶段二测试契约断言返回结果并读取 `rejectReason`；抛异常会导致 5 个用例全部 Error，且不利于 API 层落安全审计日志。异常仅保留给程序级错误 |
+| 多语句判断使用 AST 语句数量，而非字符串 `;` 计数 | 字符串字面量可能合法包含分号（如 `WHERE name = 'a;b'`），裸计数会误杀；AST 判定更准确且能识别注释绕过 |
+| 新增契约桩类（仅方法签名、抛 `UnsupportedOperationException`） | 若直接引用不存在的类，红脸会表现为编译中断而非测试失败；契约桩让 TDD 红阶段可被观察 |
+
+### 6.6 验证结果
+
+```text
+[INFO] Running com.example.chattsql.sandbox.SqlSecuritySandboxTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+```
+
+- 运行环境：JDK 17.0.10；本机未安装 `mvn`，复用已有 Maven Wrapper 发行版 Apache Maven 3.9.9。
+- 首次红脸日志与最终绿脸日志均已留存于终端会话，构建产物 `backend/target/` 已通过 `backend/.gitignore` 排除。
+
+### 6.7 产物与提交
+
+| 类型 | 内容 |
+| --- | --- |
+| 测试（先写） | `backend/src/test/java/com/example/chattsql/sandbox/SqlSecuritySandboxTest.java` |
+| 实现（后写） | `backend/src/main/java/com/example/chattsql/sandbox/SqlSecuritySandbox.java` |
+| 工程配置 | `backend/pom.xml`、`backend/.gitignore` |
+| Git 提交 | `5b631d7`（阶段一契约）→ `9f085bf`（tests: add junit tests and implement sql security sandbox with jsqlparser ast check） |
+
+### 6.8 遗留项（未纳入本次三条规则）
+
+| 契约项 | 状态 |
+| --- | --- |
+| HR-05 系统库访问拦截（`information_schema / mysql / performance_schema / sys`） | 待实现 |
+| JOIN ≤ 5、子查询嵌套 ≤ 2 层、`UNION` 限制 | 待实现 |
+| `SELECT *` 展开为显式字段（`FIELD_EXPANSION`） | 待实现（当前仅放行并兜底 LIMIT） |
+| 字段白名单校验（`UNKNOWN_COLUMN`） | 待接入 Schema 召回结果后实现 |
+
+---
+
+## 7. 变更记录
 
 | 日期 | 版本 | 变更内容 | 变更人 |
 | --- | --- | --- | --- |
 | 2026-11-28 | v1.0.0 | 阶段一规范初始归档 | 用户 + AI |
+| 2026-11-28 | v1.1.0 | 阶段二测试项 C 裁决：放开 `SELECT *`（放行前自动追加 `LIMIT 100` 并可展开为显式字段），同步修订 PRD §4.2、ARCHITECTURE SqlGuard 管线、API 错误码（移除 `3004 STAR_SELECT_FORBIDDEN`） | 用户 + AI |
+| 2026-11-28 | v1.2.0 | 录入阶段二 TDD 执行过程（红/绿脸证据、AST 实现要点、偏差说明、遗留项）；统一沙箱口径为"允许标准 SELECT、无分页自动 LIMIT 100、严格拦截非 SELECT 写操作" | 用户 + AI |

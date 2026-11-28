@@ -57,7 +57,6 @@
 | 3001 | `SQL_GUARD_REJECTED` | 422 | 安全校验总体拒绝 | 展示拒绝原因 |
 | 3002 | `WRITE_OPERATION_FORBIDDEN` | 422 | 包含写操作语句 | 展示"仅支持查询" |
 | 3003 | `SYSTEM_SCHEMA_FORBIDDEN` | 422 | 访问系统库 | 展示拒绝原因 |
-| 3004 | `STAR_SELECT_FORBIDDEN` | 422 | 使用 `SELECT *` | 展示拒绝原因 |
 | 3005 | `STRUCTURE_LIMIT_EXCEEDED` | 422 | 结构超限（JOIN/子查询/UNION） | 提示简化问题 |
 | 3006 | `UNKNOWN_COLUMN` | 422 | 引用未登记字段（疑似幻觉） | 自动重生成 1 次，仍失败则提示 |
 | 4001 | `EXECUTION_TIMEOUT` | 504 | 执行超时（> 10s） | 提示缩小范围 |
@@ -107,6 +106,8 @@
 ### 3.1 `POST /api/bi/gen-sql`
 
 建立 SSE 长连接，按阶段推送"召回结果 → SQL 增量 → 校验结论 → 执行结果 → 图表配置"，最终以 `done` 事件结束。
+
+> **安全沙箱口径（阶段二定稿）**：本接口产出的所有 SQL 均经过 `SqlGuard` 校验——允许标准 `SELECT` 查询，针对无分页的查询自动追加 `LIMIT 100` 兜底，严格拦截非 `SELECT` 的写操作与分号拼接的多语句；校验拒绝时不得触达数据库。
 
 **请求头**
 
@@ -209,7 +210,7 @@ data: {json}
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `finalSql` | string | 校验后的最终 SQL（已保证含 `LIMIT ≤ 100`） |
-| `appliedRules` | string[] | 生效规则：`WHITELIST_SELECT`、`AUTO_LIMIT_100`、`REWRITE_LIMIT_100`、`COLUMN_WHITELIST` |
+| `appliedRules` | string[] | 生效规则：`WHITELIST_SELECT`、`AUTO_LIMIT_100`、`REWRITE_LIMIT_100`、`COLUMN_WHITELIST`、`FIELD_EXPANSION`（`SELECT *` 展开为显式字段） |
 | `guardCostMs` | int | 校验耗时 |
 
 #### 事件 4b：`guard_rejected` — 安全校验拒绝

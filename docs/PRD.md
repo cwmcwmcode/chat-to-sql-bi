@@ -106,8 +106,10 @@ Chat-to-SQL 智能数据 BI 分析工作台是一款面向企业内部的数据�
 | 实现要点 | 使用 SQL Parser 生成 AST，遍历语句类型与节点类型做白名单判定；校验不通过即短路返回 |
 | 白名单 | 语句类型仅 `SELECT`；可用关键字/函数限定为 `SELECT / FROM / JOIN / ON / WHERE / GROUP BY / HAVING / ORDER BY / LIMIT / AS / DISTINCT / CASE WHEN / 常用聚合与日期函数` |
 | 黑名单 | `INSERT / UPDATE / DELETE / DROP / TRUNCATE / ALTER / CREATE / REPLACE / GRANT / REVOKE / CALL / EXEC / MERGE / LOAD / INTO OUTFILE / FOR UPDATE / 子查询写操作 / 多语句（;）` |
-| 结构约束 | 禁止 `SELECT *`（必须显式列出字段）；禁止系统库（`information_schema`、`mysql`、`performance_schema`、`sys`）访问；JOIN 数量 ≤ 5；子查询嵌套 ≤ 2 层；禁止 `UNION` 拼接外部查询 |
+| 结构约束 | 允许 `SELECT *`，但必须由服务端自动追加 `LIMIT 100` 兜底，可选展开为显式字段（不阻断执行）；禁止系统库（`information_schema`、`mysql`、`performance_schema`、`sys`）访问；JOIN 数量 ≤ 5；子查询嵌套 ≤ 2 层；禁止 `UNION` 拼接外部查询 |
 | 生效位置 | 服务端 `SqlGuard` 组件，位于"模型生成"与"数据库执行"之间，任何 SQL 执行路径（含用户手工编辑后重新执行）均必须经过 |
+
+> **安全沙箱统一口径（阶段二定稿）**：允许标准 `SELECT` 查询，但针对无分页的查询自动追加 `LIMIT 100` 兜底，严格拦截非 `SELECT` 的写操作（`DROP / DELETE / UPDATE / INSERT / TRUNCATE / ALTER / CREATE / REPLACE / GRANT` 等）以及分号拼接的多语句。
 
 ### 4.3 多表 Schema RAG 检索（FR-03）
 
