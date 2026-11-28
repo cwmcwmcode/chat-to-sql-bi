@@ -8,6 +8,7 @@ import net.sf.jsqlparser.statement.Statement;
 import net.sf.jsqlparser.statement.Statements;
 import net.sf.jsqlparser.statement.select.Limit;
 import net.sf.jsqlparser.statement.select.Select;
+import org.springframework.stereotype.Component;
 
 import java.util.List;
 
@@ -24,6 +25,7 @@ import java.util.List;
  * <p>注意：放行时返回的是 AST 重新序列化后的 SQL，注释与尾部分号会被丢弃，
  * 从而避免"AST 只校验首句、实际执行仍带残留片段"的时间差攻击。</p>
  */
+@Component
 public class SqlSecuritySandbox {
 
     /** 单次查询允许返回的最大行数（PRD HR-03）。 */
@@ -73,6 +75,21 @@ public class SqlSecuritySandbox {
         applyLimitGuard(select);
 
         return SqlCheckResult.allowed(select.toString());
+    }
+
+    /**
+     * 校验并返回最终可执行 SQL（拦截时抛出异常）。
+     *
+     * @param sql 待校验的原始 SQL
+     * @return 已追加 / 收敛 LIMIT 的最终 SQL
+     * @throws SecurityException 语句不安全时抛出，消息即拒绝原因
+     */
+    public String checkAndModifySql(String sql) {
+        SqlCheckResult result = check(sql);
+        if (!result.safe()) {
+            throw new SecurityException(result.rejectReason());
+        }
+        return result.finalSql();
     }
 
     /**

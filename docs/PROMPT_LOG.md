@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 | --- | --- |
 | 归档编号 | `PL-20261128-01` |
-| 阶段 | 阶段一：SDD 数据建模与契约设计（规范先行，不写业务代码）<br/>阶段二：TDD SQL 安全沙箱（测试先行，JSqlParser AST 校验，绿脸通过） |
+| 阶段 | 阶段一：SDD 数据建模与契约设计（规范先行，不写业务代码）<br/>阶段二：TDD SQL 安全沙箱（测试先行，JSqlParser AST 校验，绿脸通过）<br/>阶段三：Integration 整合（Spring AI + Schema RAG + 安全闭环） |
 | 交互时间 | 2026-11-28 |
-| 参与方 | 用户（产品/架构决策） · AI（资深企业级架构师 / 安全架构师角色） |
-| 产出物 | `docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/API.md`、`backend/src/main/resources/schema.sql`、`backend/pom.xml`、`backend/src/main/java/com/example/chattsql/sandbox/SqlSecuritySandbox.java`、`backend/src/test/java/com/example/chattsql/sandbox/SqlSecuritySandboxTest.java`、`backend/.gitignore` |
+| 参与方 | 用户（产品/架构决策） · AI（资深企业级架构师 / 安全架构师 / 后端专家角色） |
+| 产出物 | 阶段一：`docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/API.md`、`backend/src/main/resources/schema.sql`<br/>阶段二：`backend/pom.xml`、`SqlSecuritySandbox.java`、`SqlSecuritySandboxTest.java`、`backend/.gitignore`<br/>阶段三：`application.yml`、`.env.example`、`ChatToSqlBiApplication.java`、`BiService` / `BiServiceImpl`、`BiController`、DTO / Entity / Mapper |
 | 归档目的 | 可追溯：保留原始指令、设计意图与 AI 行为边界，作为后续阶段（工程骨架、RAG、执行与图表链路）的输入依据 |
 
 ---
@@ -209,10 +209,76 @@ NL2SQL 类系统的失败点很少在"能不能生成 SQL"，而在 **"生成的
 
 ---
 
-## 7. 变更记录
+## 7. 阶段三：Integration 阶段执行记录（Spring AI + Schema RAG）
+
+### 7.1 原始 Prompt 要点
+
+> 角色：精通 Spring Boot 3、Spring AI 与 RAG 架构的资深后端专家。进入【阶段三：Integration 阶段】，整合 Spring AI 与 Schema RAG 检索大模型生成 SQL。
+>
+> - `pom.xml` 引入 Spring Boot 3 兼容的 `spring-ai-openai-spring-boot-starter`（OpenAI 兼容协议对接 DeepSeek）与 `hutool-all`；
+> - `application.yml` 配置 `spring.ai.openai`（api-key / base-url / chat.options.model），并在 `backend/` 提供 `.env.example`；
+> - 实现 `BiService` 及实现类：Schema 召回（从 `bi_database_schema` 检索相关表与字段注释）→ 组装强约束 System Prompt → ChatClient 调用 DeepSeek → 模型输出交 `SqlSecuritySandbox.checkAndModifySql()` 拦截并自动 LIMIT 100 → 模拟或执行安全查询；
+> - 实现 `BiController`：`POST /api/bi/gen-sql`，入参 `GenSqlRequest{question}`，返回安全 SQL、图表类型建议、执行状态；
+> - 更新 `docs/PROMPT_LOG.md`，并执行 Git 提交与推送。
+
+### 7.2 实现映射
+
+| 需求 | 落地文件 | 说明 |
+| --- | --- | --- |
+| Spring AI 依赖 | `backend/pom.xml` | Spring AI `0.8.1`（Boot 3.2 兼容线）+ `spring-ai-bom`；`hutool-all 5.8.32`；因 0.8.x 未同步至 Maven Central，新增 `repo.spring.io/milestone` 仓库 |
+| 模型与数据源配置 | `backend/src/main/resources/application.yml` | `spring.ai.openai.api-key/base-url/chat.options.model` 全部支持环境变量覆盖；通过 `spring.config.import=optional:file:./.env[.properties]` 支持本地 `.env` |
+| 环境变量模板 | `backend/.env.example` | 含 `LLM_API_KEY / LLM_BASE_URL / LLM_MODEL / DB_*`；`backend/.env` 已加入 `.gitignore` |
+| 启动类 | `ChatToSqlBiApplication.java` | `@SpringBootApplication` + `@MapperScan` |
+| Schema 召回 | `BiServiceImpl#retrieveSchema` | 读取 `bi_database_schema` 全量元数据 → 表名命中 +10 / 字段名命中 +5 / 中文注释二元组命中累加（单列上限 3）→ 取 Top 5 表并裁剪字段；召回为空时降级为前 5 张表并标记 `schemaDegraded=true` |
+| Prompt 编排 | `BiServiceImpl#buildSystemPrompt` | 强约束：仅单条 SELECT、禁写操作、禁多语句、仅用给定 Schema、必须 LIMIT 100、只输出 SQL |
+| 安全闭环 | `SqlSecuritySandbox#checkAndModifySql` | 新增方法：校验不通过抛 `SecurityException`；通过则返回已追加 / 收敛 LIMIT 100 的 SQL |
+| 接口层 | `BiController#genSql` | 参数校验（非空 / ≤ 500 字符）→ 调用服务 → 统一响应体；沙箱拦截返回 HTTP 422 / `3001`，其他异常返回 500 / `9001` |
+| 图表建议 | `BiServiceImpl#adviseChartType` | 确定性规则：GROUP BY + 时间字段 → `line`；GROUP BY → `bar`；单聚合 → `stat`；其余 → `table` |
+
+### 7.3 关键适配（Spring AI 0.8.1 API 差异）
+
+| 问题 | 处理 |
+| --- | --- |
+| `spring-ai-bom:0.8.1` 不在 Maven Central | 增加 Spring Milestone 仓库后解析成功 |
+| 0.8.1 无 `org.springframework.ai.chat.client.ChatClient` 流式构建 API | 改用 0.8.1 的 `org.springframework.ai.chat.ChatClient#call(Prompt)`，以 `SystemMessage + UserMessage` 构造 `Prompt` |
+| 模型 Bean 类型 | 自动装配提供 `OpenAiChatClient`（实现 `ChatClient`），直接构造器注入，无需手工 build |
+| JSON 序列化 | `ApiResponse` / `GenSqlRequest` / `GenSqlResponse` 使用 Java record，Jackson 原生支持 |
+
+### 7.4 验证结果
+
+```text
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+```
+
+- 编译通过；阶段二 5 个沙箱用例仍全绿，未被本次集成破坏。
+- 未执行端到端真实调用：需本地 MySQL（`chat_to_sql_bi` 库 + `bi_database_schema` 数据）与真实 `LLM_API_KEY`；`application.yml` 默认使用 `sk-dummy-key`，仅保证应用可启动，实际生成需在 `backend/.env` 填入真实 Key。
+- 运行方式：在 `backend/` 目录执行 `mvn spring-boot:run`，或 IDE 指定工作目录为 `backend/`。
+
+### 7.5 契约偏差（需后续对齐）
+
+| 项目 | 说明 |
+| --- | --- |
+| `POST /api/bi/gen-sql` 传输方式 | `docs/API.md` 定义的是 SSE 流式契约；阶段三按本次指令实现为**同步 REST JSON**（返回生成 SQL、图表建议、执行状态）。SSE 事件化（`schema_retrieved` / `sql_delta` / `guard_passed` / `chart_spec` / `done`）留待后续阶段补齐，届时需在 API.md 或实现处同步标注版本差异 |
+| 执行状态 | 阶段三为 `SIMULATED`（模拟执行），未连接目标业务数据源，待执行器阶段接入只读数据源与超时控制 |
+| Schema 召回 | 当前为关键词 + 中文二元组建模的轻量 RAG；`docs/ARCHITECTURE.md` 中的向量混合检索为后续演进目标 |
+
+### 7.6 遗留项
+
+| 项 | 状态 |
+| --- | --- |
+| HR-05 系统库拦截、JOIN / 子查询 / UNION 限制、`SELECT *` 展开、字段白名单 | 待实现（同阶段二遗留） |
+| SSE 流式协议实现 | 待实现 |
+| 真实数据源只读执行与结果集 JSON 化 | 待实现（当前模拟） |
+| 登录鉴权（`sys_user` + JWT） | 待实现 |
+
+---
+
+## 8. 变更记录
 
 | 日期 | 版本 | 变更内容 | 变更人 |
 | --- | --- | --- | --- |
 | 2026-11-28 | v1.0.0 | 阶段一规范初始归档 | 用户 + AI |
 | 2026-11-28 | v1.1.0 | 阶段二测试项 C 裁决：放开 `SELECT *`（放行前自动追加 `LIMIT 100` 并可展开为显式字段），同步修订 PRD §4.2、ARCHITECTURE SqlGuard 管线、API 错误码（移除 `3004 STAR_SELECT_FORBIDDEN`） | 用户 + AI |
 | 2026-11-28 | v1.2.0 | 录入阶段二 TDD 执行过程（红/绿脸证据、AST 实现要点、偏差说明、遗留项）；统一沙箱口径为"允许标准 SELECT、无分页自动 LIMIT 100、严格拦截非 SELECT 写操作" | 用户 + AI |
+| 2026-11-28 | v1.3.0 | 录入阶段三 Integration 执行过程：Spring AI 0.8.1 + DeepSeek 配置、Schema RAG 召回、强约束 Prompt、`checkAndModifySql` 安全闭环、`POST /api/bi/gen-sql` 同步接口；记录 SSE 契约偏差与模拟执行状态 | 用户 + AI |
