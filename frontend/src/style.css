@@ -1,0 +1,114 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 全局锁定视口：仅允许组件内部滚动，杜绝整页滚动条 */
+html,
+body,
+#app {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
+  background-color: #050914;
+  color: #e2e8f0;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 细滚动条（聊天流 / 侧边栏） */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.32);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Markdown 消息排版 */
+.markdown-body {
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: #cbd5e1;
+  word-break: break-word;
+}
+
+.markdown-body p {
+  margin: 0 0 8px;
+}
+
+.markdown-body p:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body strong {
+  color: #f1f5f9;
+  font-weight: 600;
+}
+
+.markdown-body code {
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 12px;
+  background: rgba(148, 163, 184, 0.14);
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: #5eead4;
+}
+
+.markdown-body pre {
+  background: rgba(2, 6, 23, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 10px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  margin: 10px 0;
+}
+
+.markdown-body pre code {
+  background: transparent;
+  padding: 0;
+  color: #e2e8f0;
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  padding-left: 18px;
+  margin: 6px 0;
+}
+
+.markdown-body a {
+  color: #5eead4;
+  text-decoration: underline;
+}
+
+/* Element Plus 抽屉暗色适配 */
+.el-drawer {
+  background-color: #0a1122 !important;
+}
+
+.el-drawer__body {
+  padding: 0 !important;
+}
+
+/* 输入框聚焦光晕 */
+.composer-shell:focus-within {
+  border-color: rgba(45, 212, 191, 0.55);
+  box-shadow: 0 0 0 1px rgba(45, 212, 191, 0.22), 0 0 36px rgba(45, 212, 191, 0.12);
+}

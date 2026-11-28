@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 | --- | --- |
 | 归档编号 | `PL-20261128-01` |
-| 阶段 | 阶段一：SDD 数据建模与契约设计（规范先行，不写业务代码）<br/>阶段二：TDD SQL 安全沙箱（测试先行，JSqlParser AST 校验，绿脸通过）<br/>阶段三：Integration 整合（Spring AI + Schema RAG + 安全闭环） |
+| 阶段 | 阶段一：SDD 数据建模与契约设计（规范先行，不写业务代码）<br/>阶段二：TDD SQL 安全沙箱（测试先行，JSqlParser AST 校验，绿脸通过）<br/>阶段三：Integration 整合（Spring AI + Schema RAG + 安全闭环）<br/>阶段四：DDD 前端（Vue 3 + Tailwind + ECharts 大屏布局） |
 | 交互时间 | 2026-11-28 |
-| 参与方 | 用户（产品/架构决策） · AI（资深企业级架构师 / 安全架构师 / 后端专家角色） |
-| 产出物 | 阶段一：`docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/API.md`、`backend/src/main/resources/schema.sql`<br/>阶段二：`backend/pom.xml`、`SqlSecuritySandbox.java`、`SqlSecuritySandboxTest.java`、`backend/.gitignore`<br/>阶段三：`application.yml`、`.env.example`、`ChatToSqlBiApplication.java`、`BiService` / `BiServiceImpl`、`BiController`、DTO / Entity / Mapper |
+| 参与方 | 用户（产品/架构决策） · AI（资深企业级架构师 / 安全架构师 / 后端专家 / 前端架构师角色） |
+| 产出物 | 阶段一：`docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/API.md`、`backend/src/main/resources/schema.sql`<br/>阶段二：`backend/pom.xml`、`SqlSecuritySandbox.java`、`SqlSecuritySandboxTest.java`、`backend/.gitignore`<br/>阶段三：`application.yml`、`.env.example`、`ChatToSqlBiApplication.java`、`BiService` / `BiServiceImpl`、`BiController`、DTO / Entity / Mapper<br/>阶段四：`frontend/` 工程骨架、`Sidebar.vue`、`ChatWorkspace.vue`、`EChartsWidget.vue`、`api/bi.ts`、Tailwind / PostCSS / Vite 配置 |
 | 归档目的 | 可追溯：保留原始指令、设计意图与 AI 行为边界，作为后续阶段（工程骨架、RAG、执行与图表链路）的输入依据 |
 
 ---
@@ -274,7 +274,68 @@ NL2SQL 类系统的失败点很少在"能不能生成 SQL"，而在 **"生成的
 
 ---
 
-## 8. 变更记录
+## 8. 阶段四：DDD 阶段执行记录（前端组件拆分与大屏布局）
+
+### 8.1 原始 Prompt 要点
+
+> 角色：精通 Vue 3、TypeScript、Tailwind CSS 与 ECharts 的资深前端架构师。进入【阶段四：DDD 阶段（前端组件拆分与大屏布局构建）】。
+>
+> - Vite 初始化 Vue 3 + TypeScript；安装 `tailwindcss / postcss / autoprefixer / element-plus / axios / echarts / @element-plus/icons-vue`；
+> - 配置 Tailwind，根节点严格 `h-screen w-screen overflow-hidden flex`，杜绝全局滚动条；
+> - 实现 `Sidebar.vue`（历史会话、新建会话、Schema 状态指示）、`ChatWorkspace.vue`（标题栏 + Markdown 消息流 + 输入框，回车发送、加载禁用）、`EChartsWidget.vue`（按 `bar / pie / line` 动态渲染）；
+> - `api/bi.ts` 用 Axios 调用 `POST /api/bi/gen-sql`，处理加载、错误弹窗与安全渲染；
+> - 更新 `docs/PROMPT_LOG.md`，提交并推送 `feat(ui): implement vue3 chat workspace, tailwind layout and dynamic echarts widget`。
+
+### 8.2 工程落地
+
+| 类别 | 文件 | 说明 |
+| --- | --- | --- |
+| 工程配置 | `frontend/package.json`、`vite.config.ts`、`tsconfig.json`、`postcss.config.js`、`tailwind.config.js` | Vite 5 + Vue 3.5 + TS 5.6；`/api` 代理至 `http://localhost:8080`；Tailwind 自定义 `ink / brand` 色板 |
+| 依赖 | `element-plus`、`@element-plus/icons-vue`、`axios`、`echarts`、`markdown-it`（Markdown 渲染新增） | 版本锁定于 `package-lock.json` |
+| 全局布局 | `App.vue`、`src/style.css` | 根节点 `h-screen w-screen overflow-hidden flex`；`html/body/#app` 锁定 100% 高宽与 `overflow:hidden`，仅消息流与列表内部滚动 |
+| 侧边栏 | `components/Sidebar.vue` | 品牌区、新建会话、历史会话列表（激活态）、Schema 状态灯、用户卡片；桌面固定 `w-72`，移动端经 `el-drawer` 复用同一组件 |
+| 聊天工作台 | `components/ChatWorkspace.vue` | 标题栏 + 状态徽标；用户/助手气泡；Markdown 渲染；SQL 面板（复制）；加载态；输入框 Enter 发送、Shift+Enter 换行、加载禁用 |
+| 图表组件 | `components/EChartsWidget.vue` | 支持 `bar / line / pie / stat / table`；`ResizeObserver` 自适应、`dispose` 释放；深色主题与渐变样式 |
+| 接口层 | `api/bi.ts` | Axios 实例、统一响应体泛型、业务错误 `ElMessage` 提示、`genSql(question)` 封装 |
+| 构建产物 | `dist/` | 已加入 `frontend/.gitignore`，不提交 |
+
+### 8.3 关键设计说明
+
+| 项 | 处理 |
+| --- | --- |
+| 防全局滚动 | 三层约束：`html/body/#app` 高度锁定 + 根容器 `overflow-hidden` + 子容器 `min-h-0` 配合 `overflow-y-auto`，避免 flex 子项撑破视口 |
+| 移动端布局 | 侧边栏 `hidden lg:flex`；小屏通过标题栏菜单按钮唤起 `el-drawer`；消息区与输入区宽度自适应、内容居中（`max-w-3xl mx-auto`） |
+| 图表数据来源 | 阶段三后端仅返回 `chartType`，未返回结果集；`ChatWorkspace` 生成带 `demo: true` 的示意数据，组件右上角显示"模拟数据"徽标，避免把假数据伪装成真实执行结果 |
+| Markdown 安全 | `markdown-it` 开启 `html:false`，关闭原始 HTML，配合 `v-html` 仅渲染转义后的 Markdown 输出 |
+| 构建优化 | 通过 `manualChunks` 拆分 `vue / echarts / element-plus / markdown`，避免单包过大 |
+
+### 8.4 验证结果
+
+```text
+> vue-tsc --noEmit && vite build
+✓ 2288 modules transformed.
+✓ built in 27.91s
+```
+
+| 检查项 | 结果 |
+| --- | --- |
+| TypeScript 严格类型检查（`vue-tsc --noEmit`） | 通过 |
+| 生产构建（`vite build`） | 成功，产物已拆分 vendor chunk |
+| 依赖安装 | 180 packages，成功；有 `@vueuse/*` 要求 Node ≥ 22 的 EBADENGINE 警告（传递依赖），Node 20 下构建正常 |
+| 视觉/联调验证 | 未执行：需本地启动 MySQL + 后端（真实 `LLM_API_KEY`）；接口层与代理已就绪，可直接 `npm run dev` 联调 |
+
+### 8.5 说明与遗留
+
+| 项 | 说明 |
+| --- | --- |
+| 图表数据 | 待后端执行器返回 `columns / rows` 后，替换 `buildDemoChart` 为真实数据装配，并移除"模拟数据"徽标 |
+| SSE | 前端当前按同步 REST 调用；`docs/API.md` 的 SSE 契约待后续阶段接入 |
+| 会话持久化 | 侧边栏历史为前端演示数据，待接入 `GET /api/bi/history` |
+| 图表按需加载 | ECharts 当前全量引入，后续可改为按需注册 `BarChart / LineChart / PieChart` 以减小体积 |
+
+---
+
+## 9. 变更记录
 
 | 日期 | 版本 | 变更内容 | 变更人 |
 | --- | --- | --- | --- |
@@ -282,3 +343,4 @@ NL2SQL 类系统的失败点很少在"能不能生成 SQL"，而在 **"生成的
 | 2026-11-28 | v1.1.0 | 阶段二测试项 C 裁决：放开 `SELECT *`（放行前自动追加 `LIMIT 100` 并可展开为显式字段），同步修订 PRD §4.2、ARCHITECTURE SqlGuard 管线、API 错误码（移除 `3004 STAR_SELECT_FORBIDDEN`） | 用户 + AI |
 | 2026-11-28 | v1.2.0 | 录入阶段二 TDD 执行过程（红/绿脸证据、AST 实现要点、偏差说明、遗留项）；统一沙箱口径为"允许标准 SELECT、无分页自动 LIMIT 100、严格拦截非 SELECT 写操作" | 用户 + AI |
 | 2026-11-28 | v1.3.0 | 录入阶段三 Integration 执行过程：Spring AI 0.8.1 + DeepSeek 配置、Schema RAG 召回、强约束 Prompt、`checkAndModifySql` 安全闭环、`POST /api/bi/gen-sql` 同步接口；记录 SSE 契约偏差与模拟执行状态 | 用户 + AI |
+| 2026-11-28 | v1.4.0 | 录入阶段四 DDD 前端执行过程：Vue 3 + TS + Tailwind + Element Plus 工程骨架、锁定视口布局、Sidebar / ChatWorkspace / EChartsWidget 组件拆分、Axios 联调封装；TypeScript 检查与生产构建通过 | 用户 + AI |
