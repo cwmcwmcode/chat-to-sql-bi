@@ -53,7 +53,7 @@ http.interceptors.response.use(
       error?.message ??
       '网络请求失败，请稍后重试'
     ElMessage.error(message)
-    return Promise.reject(error)
+    return Promise.reject(new Error(message))
   },
 )
 

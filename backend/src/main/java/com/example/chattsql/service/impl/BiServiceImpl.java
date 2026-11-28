@@ -4,6 +4,7 @@ import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
 import com.example.chattsql.dto.GenSqlResponse;
 import com.example.chattsql.entity.BiDatabaseSchema;
+import com.example.chattsql.exception.SchemaMetadataEmptyException;
 import com.example.chattsql.mapper.BiDatabaseSchemaMapper;
 import com.example.chattsql.sandbox.SqlSecuritySandbox;
 import com.example.chattsql.service.BiService;
@@ -89,7 +90,7 @@ public class BiServiceImpl implements BiService {
     private SchemaContext retrieveSchema(String question) {
         List<BiDatabaseSchema> allRows = schemaMapper.selectList(null);
         if (CollUtil.isEmpty(allRows)) {
-            throw new IllegalStateException("bi_database_schema 元数据为空，请先导入目标库表结构元数据");
+            throw new SchemaMetadataEmptyException("bi_database_schema 元数据为空，请先导入目标库表结构元数据");
         }
 
         Map<String, List<BiDatabaseSchema>> grouped = new LinkedHashMap<>();
@@ -100,7 +101,7 @@ public class BiServiceImpl implements BiService {
             grouped.computeIfAbsent(row.getTableName(), key -> new ArrayList<>()).add(row);
         }
         if (grouped.isEmpty()) {
-            throw new IllegalStateException("bi_database_schema 未登记有效字段，无法构建 Schema 上下文");
+            throw new SchemaMetadataEmptyException("bi_database_schema 未登记有效字段，无法构建 Schema 上下文");
         }
 
         List<TableCandidate> candidates = grouped.entrySet().stream()

@@ -4,9 +4,12 @@ import cn.hutool.core.util.StrUtil;
 import com.example.chattsql.dto.ApiResponse;
 import com.example.chattsql.dto.GenSqlRequest;
 import com.example.chattsql.dto.GenSqlResponse;
+import com.example.chattsql.exception.SchemaMetadataEmptyException;
 import com.example.chattsql.service.BiService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -52,6 +55,16 @@ public class BiController {
             log.warn("SQL 被安全沙箱拦截：{}", e.getMessage());
             return ResponseEntity.unprocessableEntity()
                     .body(ApiResponse.error(3001, "SQL 安全校验拦截：" + e.getMessage()));
+        } catch (SchemaMetadataEmptyException e) {
+            log.warn("Schema 元数据缺失：{}", e.getMessage());
+            return ResponseEntity.unprocessableEntity()
+                    .body(ApiResponse.error(5002, e.getMessage()));
+        } catch (DataAccessException e) {
+            log.error("数据库访问失败：{}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(ApiResponse.error(5001,
+                            "数据库连接失败，请检查 backend/.env 中的 DB_URL / DB_USERNAME / DB_PASSWORD 配置，"
+                                    + "并确认已在 chat_to_sql_bi 库执行 schema.sql"));
         } catch (Exception e) {
             log.error("生成 SQL 失败", e);
             return ResponseEntity.internalServerError()

@@ -61,6 +61,8 @@
 | 3006 | `UNKNOWN_COLUMN` | 422 | 引用未登记字段（疑似幻觉） | 自动重生成 1 次，仍失败则提示 |
 | 4001 | `EXECUTION_TIMEOUT` | 504 | 执行超时（> 10s） | 提示缩小范围 |
 | 4002 | `EXECUTION_FAILED` | 500 | 执行失败（语法/权限/数据源） | 展示 SQL 与错误摘要 |
+| 5001 | `DATABASE_UNAVAILABLE` | 503 | 平台库连接失败（凭据错误 / 库未初始化） | 提示检查 `DB_*` 配置 |
+| 5002 | `SCHEMA_METADATA_EMPTY` | 422 | `bi_database_schema` 无有效元数据 | 提示导入 Schema 元数据 |
 | 9001 | `INTERNAL_ERROR` | 500 | 未知异常 | 通用错误提示 |
 
 ---
