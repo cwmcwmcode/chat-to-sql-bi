@@ -6,8 +6,11 @@ import net.sf.jsqlparser.expression.LongValue;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.statement.Statement;
 import net.sf.jsqlparser.statement.Statements;
+import net.sf.jsqlparser.statement.delete.Delete;
+import net.sf.jsqlparser.statement.insert.Insert;
 import net.sf.jsqlparser.statement.select.Limit;
 import net.sf.jsqlparser.statement.select.Select;
+import net.sf.jsqlparser.statement.update.Update;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -90,6 +93,35 @@ public class SqlSecuritySandbox {
             throw new SecurityException(result.rejectReason());
         }
         return result.finalSql();
+    }
+
+    /**
+     * 管理员授权后的写操作校验：仅允许单条 INSERT / UPDATE / DELETE。
+     *
+     * <p>DROP / TRUNCATE / ALTER / GRANT 等高危 DDL 即使授权也一律拒绝。</p>
+     *
+     * @param sql 待执行的写 SQL
+     * @return AST 重新序列化后的 SQL
+     * @throws SecurityException 非授权白名单语句时抛出
+     */
+    public String checkAuthorizedWrite(String sql) {
+        try {
+            Statements statements = CCJSqlParserUtil.parseStatements(sql);
+            if (statements.size() != 1) {
+                throw new SecurityException("授权执行仅允许单条语句");
+            }
+            Statement statement = statements.get(0);
+            boolean allowed = statement instanceof Insert
+                    || statement instanceof Update
+                    || statement instanceof Delete;
+            if (!allowed) {
+                throw new SecurityException("授权白名单仅允许 INSERT / UPDATE / DELETE，"
+                        + "实际类型：" + statement.getClass().getSimpleName());
+            }
+            return statement.toString();
+        } catch (JSQLParserException e) {
+            throw new SecurityException("SQL 解析失败，无法授权执行：" + e.getMessage());
+        }
     }
 
     /**

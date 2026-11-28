@@ -92,6 +92,29 @@ public final class BiSanitizer {
     }
 
     /**
+     * 提取模型输出中的第一个合法 JSON 对象（用于 SQL + 图表元数据契约）。
+     */
+    public static JSONObject extractJsonObject(String raw) {
+        if (StrUtil.isBlank(raw)) {
+            return null;
+        }
+        String text = stripBom(raw);
+        int index = text.indexOf('{');
+        while (index >= 0) {
+            int end = matchBrace(text, index);
+            if (end < 0) {
+                return null;
+            }
+            try {
+                return JSONUtil.parseObj(text.substring(index, end + 1));
+            } catch (Exception ignored) {
+                index = text.indexOf('{', index + 1);
+            }
+        }
+        return null;
+    }
+
+    /**
      * 通用文本清洗：展开代码围栏、移除 JSON 对象、清理控制字符与多余空行。
      */
     public static String sanitizeText(String raw) {

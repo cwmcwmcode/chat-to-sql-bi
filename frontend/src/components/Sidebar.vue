@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { ChatDotRound, Clock, Coin, Plus, UserFilled } from '@element-plus/icons-vue'
-import type { SessionItem } from '../types/session'
+import type { HistoryItem, SchemaTable } from '../api/bi'
 
 defineProps<{
-  sessions: SessionItem[]
+  sessions: HistoryItem[]
   activeId: string
+  schema: SchemaTable[]
 }>()
 
 defineEmits<{
   (event: 'new'): void
-  (event: 'select', id: string): void
+  (event: 'select', id: number): void
 }>()
 </script>
 
@@ -43,7 +44,7 @@ defineEmits<{
     </div>
 
     <!-- 历史会话 -->
-    <div class="mt-6 flex min-h-0 flex-1 flex-col">
+    <div class="mt-5 flex min-h-0 flex-1 flex-col">
       <p class="px-5 pb-2 text-[11px] font-medium uppercase tracking-[0.18em] text-slate-500">
         历史会话
       </p>
@@ -54,7 +55,7 @@ defineEmits<{
           type="button"
           class="group mb-1 flex w-full items-start gap-2.5 rounded-lg px-3 py-2.5 text-left transition"
           :class="
-            session.id === activeId
+            String(session.id) === activeId
               ? 'bg-white/[0.07] text-slate-100'
               : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
           "
@@ -62,8 +63,8 @@ defineEmits<{
         >
           <el-icon class="mt-0.5 shrink-0" :size="14"><Clock /></el-icon>
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-[13px]">{{ session.title }}</span>
-            <span class="mt-0.5 block text-[10px] text-slate-500">{{ session.time }}</span>
+            <span class="block truncate text-[13px]">{{ session.question }}</span>
+            <span class="mt-0.5 block text-[10px] text-slate-500">{{ session.createTime }}</span>
           </span>
         </button>
         <p v-if="sessions.length === 0" class="px-3 py-6 text-center text-xs text-slate-500">
@@ -72,21 +73,44 @@ defineEmits<{
       </div>
     </div>
 
-    <!-- Schema 状态 -->
-    <div class="mx-4 mb-3 rounded-xl border border-white/5 bg-white/[0.03] p-3">
-      <div class="flex items-center justify-between">
-        <span class="text-[11px] font-medium text-slate-400">数据库 Schema</span>
-        <span class="flex items-center gap-1.5 text-[10px] text-emerald-400">
-          <span class="relative flex h-1.5 w-1.5">
-            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
-            <span class="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
-          </span>
-          已连接
+    <!-- 真实 Schema 树 -->
+    <div class="mx-3 mb-2 flex max-h-[42%] min-h-0 flex-col rounded-xl border border-white/5 bg-white/[0.03]">
+      <div class="flex shrink-0 items-center justify-between px-3 py-2.5">
+        <span class="flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
+          <el-icon :size="13"><Coin /></el-icon>
+          Database Schema
         </span>
+        <span class="text-[10px] text-emerald-400">{{ schema.length }} tables</span>
       </div>
-      <div class="mt-2 flex items-center gap-2 text-[11px] text-slate-500">
-        <el-icon :size="13"><Coin /></el-icon>
-        <span class="truncate font-mono">chat_to_sql_bi · 3 tables</span>
+      <div class="min-h-0 overflow-y-auto px-2 pb-2">
+        <details
+          v-for="table in schema"
+          :key="table.tableName"
+          class="group mb-1 rounded-lg bg-white/[0.02] px-2 py-1.5"
+        >
+          <summary
+            class="flex cursor-pointer list-none items-center justify-between gap-2 text-[11px] text-slate-300"
+          >
+            <span class="truncate font-mono">{{ table.tableName }}</span>
+            <span class="shrink-0 text-[9px] text-slate-500">{{ table.columns.length }} 字段</span>
+          </summary>
+          <p v-if="table.tableComment" class="mt-1 text-[10px] text-slate-500">
+            {{ table.tableComment }}
+          </p>
+          <ul class="mt-1 space-y-1 border-l border-white/5 pl-2">
+            <li
+              v-for="column in table.columns"
+              :key="column.columnName"
+              class="flex items-baseline justify-between gap-2 text-[10px]"
+            >
+              <span class="truncate font-mono text-slate-400">{{ column.columnName }}</span>
+              <span class="shrink-0 truncate text-slate-600">{{ column.comment || column.dataType }}</span>
+            </li>
+          </ul>
+        </details>
+        <p v-if="schema.length === 0" class="px-2 py-4 text-center text-[10px] text-slate-500">
+          Schema 加载中…
+        </p>
       </div>
     </div>
 

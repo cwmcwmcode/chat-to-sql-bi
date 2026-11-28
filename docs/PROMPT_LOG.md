@@ -3,10 +3,10 @@
 | 项目 | 内容 |
 | --- | --- |
 | 归档编号 | `PL-20261128-01` |
-| 阶段 | 阶段一：SDD 数据建模与契约设计（规范先行，不写业务代码）<br/>阶段二：TDD SQL 安全沙箱（测试先行，JSqlParser AST 校验，绿脸通过）<br/>阶段三：Integration 整合（Spring AI + Schema RAG + 安全闭环）<br/>阶段四：DDD 前端（Vue 3 + Tailwind + ECharts 大屏布局）<br/>阶段五：E2E 端到端质检（输出清洗、样例数据预置） |
+| 阶段 | 阶段一：SDD 数据建模与契约设计（规范先行，不写业务代码）<br/>阶段二：TDD SQL 安全沙箱（测试先行，JSqlParser AST 校验，绿脸通过）<br/>阶段三：Integration 整合（Spring AI + Schema RAG + 安全闭环）<br/>阶段四：DDD 前端（Vue 3 + Tailwind + ECharts 大屏布局）<br/>阶段五：E2E 端到端质检（输出清洗、样例数据预置）<br/>V2：AI Copilot 重构（意图路由、真实执行、Self-Correction、智能图表、真实 Schema/历史）<br/>V3：多轮上下文、业务洞察与管理员授权工作流 |
 | 交互时间 | 2026-11-28 |
-| 参与方 | 用户（产品/架构决策） · AI（资深企业级架构师 / 安全架构师 / 后端专家 / 前端架构师 / 全栈 QA 角色） |
-| 产出物 | 阶段一：`docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/API.md`、`backend/src/main/resources/schema.sql`<br/>阶段二：`backend/pom.xml`、`SqlSecuritySandbox.java`、`SqlSecuritySandboxTest.java`、`backend/.gitignore`<br/>阶段三：`application.yml`、`.env.example`、`ChatToSqlBiApplication.java`、`BiService` / `BiServiceImpl`、`BiController`、DTO / Entity / Mapper<br/>阶段四：`frontend/` 工程骨架、`Sidebar.vue`、`ChatWorkspace.vue`、`EChartsWidget.vue`、`api/bi.ts`、Tailwind / PostCSS / Vite 配置<br/>阶段五：`utils/BiSanitizer.java`、`BiSanitizerTest.java`、`BiChatHistory` Entity / Mapper、`config/BiSampleDataInitializer.java` |
+| 参与方 | 用户（产品/架构决策） · AI（资深企业级架构师 / 安全架构师 / 后端专家 / 前端架构师 / 全栈 QA / AI 应用架构师角色） |
+| 产出物 | 阶段一：`docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/API.md`、`backend/src/main/resources/schema.sql`<br/>阶段二：`pom.xml`、`SqlSecuritySandbox`、`SqlSecuritySandboxTest`、`backend/.gitignore`<br/>阶段三：`application.yml`、`.env.example`、`ChatToSqlBiApplication`、`BiService` / `BiServiceImpl`、`BiController`、DTO / Entity / Mapper<br/>阶段四：`frontend/` 工程、`Sidebar`、`ChatWorkspace`、`EChartsWidget`、`api/bi.ts`、Tailwind / Vite 配置<br/>阶段五：`BiSanitizer`、`BiChatHistory` Entity / Mapper、`BiSampleDataInitializer`<br/>V2：`IntentRouter`、`SqlExecutor`、`SchemaExplorer`、V2 DTO、真实 Schema/历史 API、示例业务表、前端真实图表与动态侧边栏 |
 | 归档目的 | 可追溯：保留原始指令、设计意图与 AI 行为边界，作为后续阶段（工程骨架、RAG、执行与图表链路）的输入依据 |
 
 ---
@@ -407,7 +407,142 @@ BiSampleDataInitializer : BI 样例数据初始化完成：Schema 元数据 +17 
 
 ---
 
-## 10. 变更记录
+## 10. V2 重构：AI 数据分析 Copilot 执行记录
+
+### 10.1 原始 Prompt 要点
+
+> 对 Chat-to-SQL BI 工作台进行 V2 史诗级重构，彻底消除模拟假数据。
+>
+> 1. 引入轻量意图分类：闲聊 / 非数据查询由大模型以 BI 分析师口吻引导，不生成 SQL；
+> 2. 废弃 SIMULATED，对接真实 MySQL；执行报错时把错误回喂 DeepSeek，最多自动纠错 2 次；
+> 3. 调整模型契约：同时返回 `chartType / xAxis / yAxis`，前端用真实结果集渲染 ECharts；
+> 4. 侧边栏动态读取当前库真实表名与字段注释（Schema Tree），完善历史会话；
+> 5. 后端 Service / Controller 与前端组件完成联调，杜绝死数据。
+
+### 10.2 后端重构
+
+| 能力 | 实现 |
+| --- | --- |
+| 意图路由 | `IntentRouter`：关键词 + 长度快速判定；`CHAT` 走独立轻量 Prompt 生成 2~4 句引导，不进入 SQL 链路；LLM 异常时使用兜底文案 |
+| JSON 契约 | `BiServiceImpl#buildPlannerPrompt` 要求模型仅输出 `{sql, chartType, xAxis, yAxis}`；`BiSanitizer#extractJsonObject` 容错解析，失败回退文本清洗 |
+| 真实执行 | `SqlExecutor`：`JdbcTemplate` + 15s 超时 + 最多 100 行；`Timestamp/Date/byte[]` 统一序列化；结果列/行/耗时回传 |
+| Self-Correction | 首次 SQL 经沙箱 → 执行；捕获 `DataAccessException` 后提取根因，结合问题 / Schema / 失败 SQL 回喂模型；最多 2 次，修正 SQL 必须重新过沙箱；`retryCount` 随响应返回 |
+| 图表元数据 | 模型 `chartType` 白名单 `line/bar/pie/table`；`xAxis/yAxis` 与真实结果列做存在性校验，缺失时回退首列 / 次列 |
+| 历史落库 | 每次 DATA 结果（成功或失败）写入 `bi_chat_history`，`execution_result` 保存 columns / rows / rowCount / elapsedMs / retryCount / error |
+| 真实 Schema | `SchemaExplorer` 查询 `information_schema.COLUMNS + TABLES`（`DATABASE()`），按表聚合字段类型与注释 |
+| 示例业务表 | `BiSampleDataInitializer` 启动时幂等创建 `dim_channel / dwd_order / dim_product / dws_user_visit / dws_user_value` 并灌入演示数据，保证样例问题可真实执行 |
+
+### 10.3 新增 / 变更接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/bi/gen-sql` | 响应新增 `intent / reply / columns / rows / rowCount / elapsedMs / retryCount / historyId`；`executionStatus=SUCCESS` 表示真实执行成功 |
+| GET | `/api/bi/schema` | 当前库真实 Schema 树 |
+| GET | `/api/bi/history?limit=20` | 历史会话列表（1~50） |
+| GET | `/api/bi/history/{id}` | 历史详情（含真实结果集），不存在返回 404 / `1004` |
+
+契约已同步至 `docs/API.md §8`。
+
+### 10.4 前端重构
+
+| 项 | 处理 |
+| --- | --- |
+| 真实图表 | `ChatWorkspace#buildChartSpec` 用 `columns / rows / xAxis / yAxis` 装配 `ChartSpec`；删除全部示例数据与"模拟数据"徽标 |
+| 闲聊渲染 | `intent=CHAT` 直接渲染 `reply` 文本，不展示 SQL / 图表 |
+| 失败展示 | `executionStatus=FAILED` 使用错误样式气泡展示后端原因（含纠错次数） |
+| 动态侧边栏 | `Sidebar` 接收真实 `SchemaTable[]`，按表折叠展示字段名 / 注释 / 类型；历史列表来自数据库 |
+| 历史回放 | 点击历史会话调用 `/history/{id}`，回填问题、SQL、图表与真实行数 |
+| 联动刷新 | 每次查询成功触发 `history-updated`，App 重新拉取历史与 Schema |
+
+### 10.5 端到端验证（独立端口 8099）
+
+```text
+意图 CHAT  "你好，你是谁" → intent=CHAT，reply 为 BI 分析师引导文案，无 SQL
+数据查询   "统计系统用户数" → SELECT COUNT(*) AS user_cnt FROM sys_user LIMIT 100
+           columns=["user_cnt"], rows=[[5]], rowCount=1, elapsedMs=13,
+           executionStatus=SUCCESS, retryCount=0, historyId=6
+Schema API 返回 8 张真实表（含 5 张示例业务表）及字段注释
+历史 API   返回 6 条记录，最新一条为本次"统计系统用户数"
+```
+
+回归：后端 `mvn test` 12/12 通过；前端 `vue-tsc + vite build` 通过。
+
+### 10.6 说明与遗留
+
+| 项 | 说明 |
+| --- | --- |
+| Self-Correction 验证 | 代码路径已实现并编译通过；本次真实查询一次成功，未触发重试，尚未构造真实 SQLException 场景做端到端验证 |
+| 意图分类 | 采用关键词 + 长度启发式（零额外延迟）；"用户数"等极短且无关键词的输入可能被误判为闲聊，后续可升级为小模型分类 |
+| 图表类型 | V2 契约收敛为 `line/bar/pie/table`；历史样例中仍存在早期 `stat`，前端保留兼容 |
+| SSE | 仍为同步 JSON；流式协议未落地 |
+| 鉴权与多用户 | `user_id` 固定为 1（analyst01），JWT / 多租户待实现 |
+| 示例数据 | 启动时自动建表灌数；生产环境应通过迁移脚本管理并关闭该初始化器 |
+
+---
+
+## 11. V3 升级：多轮上下文、业务洞察与管理员授权
+
+### 11.1 原始 Prompt 要点
+
+> 1. 多轮对话上下文记忆：结合当前会话最近几轮问答，理解“哪一个最高”“为什么它比第二个高”“过滤掉小红书再看”等追问指代；
+> 2. 业务决策洞察：每次成功执行后强制生成 💡 经营决策与行动建议；
+> 3. 写操作管理员授权：检测到 UPDATE / INSERT / DELETE 等高危操作时返回 `PENDING_AUTH`，前端展示授权卡片，凭授权凭证二次请求执行；
+> 4. 更新 PROMPT_LOG 并提交推送。
+
+### 11.2 多轮上下文
+
+| 项 | 实现 |
+| --- | --- |
+| 会话标识 | `bi_chat_history.session_id`（旧库启动时自动 `ALTER TABLE` 补齐） |
+| 上下文来源 | `BiServiceImpl#loadRecentContext` 读取该 session 最近 4 条含 SQL 的历史 |
+| 上下文结构 | 用户问题 + SQL + 结果列 + 结果前 5 行，注入 Planner Prompt |
+| 追问路由 | `IntentRouter.route(question, hasContext)`：无数据关键词但存在上下文或含“哪个/它/再/过滤/对比”等指代标记时，仍走数据链路 |
+| 直接回答 | Planner 输出 `intent=ANSWER` + `answer` 时跳过 SQL，返回 `executionStatus=ANSWERED` |
+
+### 11.3 业务洞察
+
+- SQL 成功后强制调用一次洞察模型：输入问题、SQL、列定义、前 20 行真实结果；
+- 输出 3~5 条以“• ”开头的中文建议，必须引用具体数字，禁止臆造；
+- 洞察写入 `execution_result.insights`，随响应 `insights` 返回，历史回放可复现；
+- 前端在气泡内渲染“💡 经营决策与行动建议”卡片。
+
+### 11.4 管理员授权工作流
+
+```text
+写操作意图 → Planner 输出 intent=WRITE + 单条 DML
+           → 不执行，登记 PendingAuthRegistry（UUID 凭证，TTL 5 分钟）
+           → 响应 executionStatus=PENDING_AUTH + SQL + 风险等级 + authToken
+           → 前端授权卡片（风险提示 / SQL / 拒绝 / 管理员授权执行）
+           → POST /api/bi/execute-authorized {token}
+           → 沙箱 checkAuthorizedWrite（仅 INSERT/UPDATE/DELETE，禁 DDL）
+           → 执行并返回 affectedRows，凭证立即失效
+```
+
+风险分级：`DELETE/DROP/TRUNCATE → CRITICAL`、`UPDATE → HIGH`、`INSERT → MEDIUM`。历史表不记录待授权请求，授权执行成功后落一条结果记录。
+
+### 11.5 端到端验证（session=`v3-e2e-session`）
+
+| 步骤 | 输入 | 结果 |
+| --- | --- | --- |
+| 首轮查询 | 统计上个月各渠道的订单总金额 | 真实 4 行：抖音 75,664.50 / 天猫 58,591.50 / 京东 37,342.00 / 小红书 24,412.80；耗时 8ms；`chartType=bar`；insights 含“抖音排名第一，约为天猫 1.29 倍”等 5 条建议 |
+| 追问 | 哪一个最高 | `intent=ANSWER`、`ANSWERED`，直接回答“抖音最高…75,664.5 元”，未生成 SQL |
+| 写操作 | 删除用户 zhaoliu | `PENDING_AUTH`、`CRITICAL`，返回 `DELETE FROM sys_user WHERE username = 'zhaoliu'` 与一次性凭证，数据库未发生变更 |
+
+启动日志确认：`bi_chat_history 已补充 session_id 列`。回归：后端 `mvn test` 12/12 通过；前端 `vue-tsc + vite build` 通过。
+
+### 11.6 说明与遗留
+
+| 项 | 说明 |
+| --- | --- |
+| 授权执行验证 | 为避免误删数据，E2E 仅验证到 `PENDING_AUTH`，未点击执行；`execute-authorized` 链路已完成编译与接口接入 |
+| 会话上下文窗口 | 固定最近 4 条、每条结果前 5 行，超长会话需要摘要或向量记忆 |
+| 鉴权 | 仍为固定 `user_id=1`；授权界面未接入真实管理员身份校验，凭证仅防重放，不防越权 |
+| 历史列表 | 仍按用户全局倒序，未按 session 分组 |
+| 洞察时延 | 每次成功查询增加一次 LLM 调用（约 3~6s），后续可异步生成或流式返回 |
+
+---
+
+## 12. 变更记录
 
 | 日期 | 版本 | 变更内容 | 变更人 |
 | --- | --- | --- | --- |
@@ -417,3 +552,5 @@ BiSampleDataInitializer : BI 样例数据初始化完成：Schema 元数据 +17 
 | 2026-11-28 | v1.3.0 | 录入阶段三 Integration 执行过程：Spring AI 0.8.1 + DeepSeek 配置、Schema RAG 召回、强约束 Prompt、`checkAndModifySql` 安全闭环、`POST /api/bi/gen-sql` 同步接口；记录 SSE 契约偏差与模拟执行状态 | 用户 + AI |
 | 2026-11-28 | v1.4.0 | 录入阶段四 DDD 前端执行过程：Vue 3 + TS + Tailwind + Element Plus 工程骨架、锁定视口布局、Sidebar / ChatWorkspace / EChartsWidget 组件拆分、Axios 联调封装；TypeScript 检查与生产构建通过 | 用户 + AI |
 | 2026-11-28 | v1.5.0 | 录入阶段五 E2E 执行过程：`BiSanitizer` 输出清洗（代码围栏 / JSON / 控制字符）、`BiSampleDataInitializer` 幂等预置 5 组 BI 样例与 17 条 Schema 元数据；12 个单元测试全绿，独立端口启动验证灌库成功 | 用户 + AI |
+| 2026-11-28 | v2.0.0 | V2 重构：意图路由与闲聊引导、真实 MySQL 执行、最多 2 次 Self-Correction、模型图表元数据契约、真实 Schema / 历史 API、示例业务表与前端真实数据渲染；E2E 验证 `统计系统用户数` 返回真实 5 行数据 | 用户 + AI |
+| 2026-11-28 | v3.0.0 | V3 升级：`session_id` 多轮上下文与追问直接回答、执行后强制业务洞察、写操作 `PENDING_AUTH` + 一次性授权凭证与 DML 白名单执行；E2E 验证渠道查询洞察与“哪一个最高”追问 | 用户 + AI |

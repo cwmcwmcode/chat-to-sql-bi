@@ -1,28 +1,63 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import Sidebar from './components/Sidebar.vue'
 import ChatWorkspace from './components/ChatWorkspace.vue'
-import type { SessionItem } from './types/session'
+import { fetchHistory, fetchHistoryDetail, fetchSchema } from './api/bi'
+import type { HistoryDetail, HistoryItem, SchemaTable } from './api/bi'
 
-const sessions = ref<SessionItem[]>([
-  { id: 's-001', title: '统计最近 30 天各渠道订单金额', time: '今天 10:15' },
-  { id: 's-002', title: '系统用户增长趋势分析', time: '昨天 18:42' },
-  { id: 's-003', title: '查询 TOP 10 活跃用户', time: '11-26 14:08' },
-])
-
-const activeId = ref(sessions.value[0]?.id ?? '')
+const sessions = ref<HistoryItem[]>([])
+const schema = ref<SchemaTable[]>([])
+const activeId = ref('')
+const chatSessionId = ref('')
+const activeDetail = ref<HistoryDetail | null>(null)
 const mobileSidebarOpen = ref(false)
 
+async function loadSchema() {
+  try {
+    schema.value = await fetchSchema()
+  } catch {
+    schema.value = []
+  }
+}
+
+async function loadHistory() {
+  try {
+    sessions.value = await fetchHistory(20)
+  } catch {
+    sessions.value = []
+  }
+}
+
+onMounted(() => {
+  void loadSchema()
+  void loadHistory()
+})
+
 function createSession() {
-  const id = crypto.randomUUID()
-  sessions.value.unshift({ id, title: '未命名分析会话', time: '刚刚' })
+  const id = `new-${crypto.randomUUID()}`
   activeId.value = id
+  chatSessionId.value = id
+  activeDetail.value = null
   mobileSidebarOpen.value = false
 }
 
-function selectSession(id: string) {
-  activeId.value = id
+async function selectSession(id: number) {
+  activeId.value = String(id)
+  chatSessionId.value = `history-${id}`
+  activeDetail.value = null
   mobileSidebarOpen.value = false
+  try {
+    const detail = await fetchHistoryDetail(id)
+    activeDetail.value = detail
+    chatSessionId.value = detail.sessionId ?? `history-${id}`
+  } catch {
+    activeDetail.value = null
+  }
+}
+
+function handleHistoryUpdated() {
+  void loadHistory()
+  void loadSchema()
 }
 </script>
 
@@ -39,6 +74,7 @@ function selectSession(id: string) {
       class="relative z-10 hidden lg:flex"
       :sessions="sessions"
       :active-id="activeId"
+      :schema="schema"
       @new="createSession"
       @select="selectSession"
     />
@@ -54,6 +90,7 @@ function selectSession(id: string) {
       <Sidebar
         :sessions="sessions"
         :active-id="activeId"
+        :schema="schema"
         @new="createSession"
         @select="selectSession"
       />
@@ -63,7 +100,10 @@ function selectSession(id: string) {
     <main class="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col">
       <ChatWorkspace
         :active-session-id="activeId"
+        :session-id="chatSessionId"
+        :history-detail="activeDetail"
         @toggle-sidebar="mobileSidebarOpen = true"
+        @history-updated="handleHistoryUpdated"
       />
     </main>
   </div>

@@ -3,10 +3,16 @@ package com.example.chattsql;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
 import com.example.chattsql.dto.GenSqlResponse;
+import com.example.chattsql.dto.SqlExecutionResult;
 import com.example.chattsql.entity.BiDatabaseSchema;
+import com.example.chattsql.mapper.BiChatHistoryMapper;
 import com.example.chattsql.mapper.BiDatabaseSchemaMapper;
 import com.example.chattsql.sandbox.SqlSecuritySandbox;
 import com.example.chattsql.service.BiService;
+import com.example.chattsql.service.IntentRouter;
+import com.example.chattsql.service.PendingAuthRegistry;
+import com.example.chattsql.service.SchemaExplorer;
+import com.example.chattsql.service.SqlExecutor;
 import com.example.chattsql.service.impl.BiServiceImpl;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -23,6 +29,7 @@ import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -58,9 +65,17 @@ class DeepSeekIntegrationTest {
         OpenAiApi openAiApi = new OpenAiApi(baseUrl, apiKey);
         OpenAiChatClient chatClient = new OpenAiChatClient(openAiApi,
                 OpenAiChatOptions.builder().withModel(model).withTemperature(0.0f).build());
-        BiService biService = new BiServiceImpl(schemaMapper, new SqlSecuritySandbox(), chatClient);
 
-        GenSqlResponse response = biService.generateSql(QUESTION);
+        BiChatHistoryMapper historyMapper = mock(BiChatHistoryMapper.class);
+        when(historyMapper.selectList(any())).thenReturn(List.of());
+        SqlExecutor sqlExecutor = mock(SqlExecutor.class);
+        when(sqlExecutor.execute(anyString()))
+                .thenReturn(new SqlExecutionResult(List.of("total"), List.of(List.of(5L)), 3L));
+        BiService biService = new BiServiceImpl(schemaMapper, historyMapper, new SqlSecuritySandbox(),
+                chatClient, new IntentRouter(chatClient), sqlExecutor, mock(SchemaExplorer.class),
+                new PendingAuthRegistry());
+
+        GenSqlResponse response = biService.generateSql(QUESTION, "test-session");
 
         System.out.println("========== DeepSeek 连通性自测 ==========");
         System.out.println("提问             : " + QUESTION);

@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -27,21 +28,148 @@ public class BiSampleDataInitializer implements ApplicationRunner {
 
     private final BiDatabaseSchemaMapper schemaMapper;
     private final BiChatHistoryMapper historyMapper;
+    private final JdbcTemplate jdbcTemplate;
 
-    public BiSampleDataInitializer(BiDatabaseSchemaMapper schemaMapper, BiChatHistoryMapper historyMapper) {
+    public BiSampleDataInitializer(BiDatabaseSchemaMapper schemaMapper,
+                                   BiChatHistoryMapper historyMapper,
+                                   JdbcTemplate jdbcTemplate) {
         this.schemaMapper = schemaMapper;
         this.historyMapper = historyMapper;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     @Override
     public void run(ApplicationArguments args) {
         try {
+            ensureDemoTables();
+            ensureSessionColumn();
             int schemaCount = seedSchemaMetadata();
             int historyCount = seedChatSamples();
             log.info("BI 样例数据初始化完成：Schema 元数据 +{} 条，对话样例 +{} 条", schemaCount, historyCount);
         } catch (Exception e) {
             log.warn("BI 样例数据初始化跳过（请检查数据库连接或是否已执行 schema.sql）：{}", e.getMessage());
         }
+    }
+
+    /**
+     * 创建可真实查询的示例业务表（幂等），保证样例问题不会因表不存在而失败。
+     */
+    private void ensureDemoTables() {
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS dim_channel (
+                  id BIGINT NOT NULL AUTO_INCREMENT COMMENT '渠道ID',
+                  channel_name VARCHAR(64) NOT NULL COMMENT '渠道名称',
+                  PRIMARY KEY (id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='渠道维度表'
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS dwd_order (
+                  id BIGINT NOT NULL AUTO_INCREMENT COMMENT '订单ID',
+                  channel_id BIGINT NOT NULL COMMENT '渠道ID',
+                  total_amount DECIMAL(12,2) NOT NULL COMMENT '订单总金额（元）',
+                  quantity INT NOT NULL COMMENT '销量',
+                  create_time DATETIME NOT NULL COMMENT '下单时间',
+                  PRIMARY KEY (id),
+                  KEY idx_dwd_order_time (create_time)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单明细表'
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS dim_product (
+                  id BIGINT NOT NULL AUTO_INCREMENT COMMENT '商品ID',
+                  category VARCHAR(64) NOT NULL COMMENT '商品分类',
+                  stock INT NOT NULL COMMENT '库存剩余',
+                  return_rate DECIMAL(5,2) NOT NULL COMMENT '退货率',
+                  PRIMARY KEY (id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='商品维度表'
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS dws_user_visit (
+                  user_id BIGINT NOT NULL COMMENT '用户ID',
+                  visit_date DATE NOT NULL COMMENT '访问日期',
+                  visit_cnt INT NOT NULL COMMENT '访问次数',
+                  PRIMARY KEY (user_id, visit_date)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户访问汇总表'
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS dws_user_value (
+                  user_id BIGINT NOT NULL COMMENT '用户ID',
+                  avg_order_amount DECIMAL(12,2) NOT NULL COMMENT '平均客单价（元）',
+                  repurchase_rate DECIMAL(5,2) NOT NULL COMMENT '复购率',
+                  PRIMARY KEY (user_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户价值汇总表'
+                """);
+
+        if (countRows("dim_channel") == 0) {
+            jdbcTemplate.update("""
+                    INSERT INTO dim_channel (id, channel_name) VALUES
+                    (1, '抖音'), (2, '天猫'), (3, '京东'), (4, '小红书')
+                    """);
+        }
+        if (countRows("dwd_order") == 0) {
+            jdbcTemplate.update("""
+                    INSERT INTO dwd_order (channel_id, total_amount, quantity, create_time) VALUES
+                    (1, 18234.00, 120, DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-03') + INTERVAL 10 HOUR),
+                    (1, 22150.50, 98,  DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-12') + INTERVAL 14 HOUR),
+                    (1, 19860.00, 110, DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-21') + INTERVAL 9 HOUR),
+                    (1, 15420.00, 76,  DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-27') + INTERVAL 20 HOUR),
+                    (2, 15201.50, 87,  DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-05') + INTERVAL 11 HOUR),
+                    (2, 17400.00, 92,  DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-14') + INTERVAL 16 HOUR),
+                    (2, 13980.00, 70,  DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-23') + INTERVAL 13 HOUR),
+                    (2, 12010.00, 65,  DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-28') + INTERVAL 18 HOUR),
+                    (3, 9842.00, 66,   DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-06') + INTERVAL 12 HOUR),
+                    (3, 11200.00, 72,  DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-16') + INTERVAL 15 HOUR),
+                    (3, 8700.00, 55,   DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-24') + INTERVAL 10 HOUR),
+                    (3, 7600.00, 48,   DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-29') + INTERVAL 21 HOUR),
+                    (4, 6512.80, 43,   DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-08') + INTERVAL 11 HOUR),
+                    (4, 7200.00, 50,   DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-18') + INTERVAL 17 HOUR),
+                    (4, 5800.00, 38,   DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-25') + INTERVAL 14 HOUR),
+                    (4, 4900.00, 33,   DATE_FORMAT(CURRENT_DATE - INTERVAL 1 MONTH, '%Y-%m-30') + INTERVAL 19 HOUR)
+                    """);
+        }
+        if (countRows("dim_product") == 0) {
+            jdbcTemplate.update("""
+                    INSERT INTO dim_product (category, stock, return_rate) VALUES
+                    ('数码', 3200, 2.10), ('服饰', 2450, 5.60), ('家居', 1890, 3.20), ('美妆', 1260, 1.80)
+                    """);
+        }
+        if (countRows("dws_user_visit") == 0) {
+            jdbcTemplate.update("""
+                    INSERT INTO dws_user_visit (user_id, visit_date, visit_cnt) VALUES
+                    (1, CURRENT_DATE - INTERVAL 1 DAY, 1), (2, CURRENT_DATE - INTERVAL 1 DAY, 1),
+                    (3, CURRENT_DATE - INTERVAL 1 DAY, 2), (4, CURRENT_DATE - INTERVAL 1 DAY, 2),
+                    (5, CURRENT_DATE - INTERVAL 1 DAY, 3), (6, CURRENT_DATE - INTERVAL 1 DAY, 3),
+                    (7, CURRENT_DATE - INTERVAL 1 DAY, 4), (8, CURRENT_DATE - INTERVAL 1 DAY, 4),
+                    (9, CURRENT_DATE - INTERVAL 1 DAY, 5), (10, CURRENT_DATE - INTERVAL 1 DAY, 5)
+                    """);
+        }
+        if (countRows("dws_user_value") == 0) {
+            jdbcTemplate.update("""
+                    INSERT INTO dws_user_value (user_id, avg_order_amount, repurchase_rate) VALUES
+                    (1, 682.50, 0.42), (2, 420.00, 0.18), (3, 890.00, 0.55), (4, 310.00, 0.12)
+                    """);
+        }
+    }
+
+    private int countRows(String tableName) {
+        Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + tableName, Integer.class);
+        return count == null ? 0 : count;
+    }
+
+    /**
+     * 为已存在的 bi_chat_history 补齐 session_id（旧库平滑升级）。
+     */
+    private void ensureSessionColumn() {
+        Integer exists = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bi_chat_history' AND COLUMN_NAME = 'session_id'
+                """, Integer.class);
+        if (exists != null && exists > 0) {
+            return;
+        }
+        jdbcTemplate.execute("ALTER TABLE bi_chat_history "
+                + "ADD COLUMN session_id VARCHAR(64) NULL COMMENT '会话ID（多轮上下文关联）' AFTER user_id, "
+                + "ADD KEY idx_bch_session (session_id, create_time)");
+        log.info("bi_chat_history 已补充 session_id 列");
     }
 
     private int seedSchemaMetadata() {
@@ -73,6 +201,7 @@ public class BiSampleDataInitializer implements ApplicationRunner {
             }
             BiChatHistory row = new BiChatHistory();
             row.setUserId(DEMO_USER_ID);
+            row.setSessionId("demo-session");
             row.setUserQuestion(sample.question());
             row.setGeneratedSql(sample.sql());
             row.setExecutionResult(sample.resultJson());

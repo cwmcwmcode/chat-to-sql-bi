@@ -3,9 +3,16 @@ import { nextTick, ref, watch } from 'vue'
 import MarkdownIt from 'markdown-it'
 import { ElMessage } from 'element-plus'
 import { CopyDocument, Menu, Promotion } from '@element-plus/icons-vue'
-import { genSql } from '../api/bi'
-import type { ChartSpec, ChartType } from '../api/bi'
+import { executeAuthorized, genSql } from '../api/bi'
+import type { ChartSpec, ChartType, GenSqlResponse, HistoryDetail } from '../api/bi'
 import EChartsWidget from './EChartsWidget.vue'
+
+interface PendingAuth {
+  token: string
+  sql: string
+  riskLevel: string
+  riskMessage: string
+}
 
 interface ChatMessage {
   id: string
@@ -13,13 +20,23 @@ interface ChatMessage {
   content: string
   sql?: string
   chartSpec?: ChartSpec
+  insights?: string
+  pendingAuth?: PendingAuth
+  authResolved?: boolean
   executionStatus?: string
   matchedTables?: string[]
   error?: boolean
 }
 
-const props = defineProps<{ activeSessionId: string }>()
-const emit = defineEmits<{ (event: 'toggle-sidebar'): void }>()
+const props = defineProps<{
+  activeSessionId: string
+  sessionId: string
+  historyDetail: HistoryDetail | null
+}>()
+const emit = defineEmits<{
+  (event: 'toggle-sidebar'): void
+  (event: 'history-updated'): void
+}>()
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
 const scrollRef = ref<HTMLDivElement | null>(null)
@@ -39,65 +56,76 @@ function renderMarkdown(content: string): string {
   return md.render(content)
 }
 
-function normalizeChartType(raw: string): ChartType | null {
+function normalizeChartType(raw?: string | null): ChartType | null {
+  if (!raw) {
+    return null
+  }
   const allowed: ChartType[] = ['line', 'bar', 'pie', 'stat', 'table']
   return allowed.includes(raw as ChartType) ? (raw as ChartType) : null
 }
 
 /**
- * 阶段四后端尚未返回结果集，图表组件以“模拟数据”示意装配能力；
- * 待执行器返回 rows 后，直接替换为真实数据即可。
+ * 用真实结果集装配图表：backend 返回 columns / rows / xAxis / yAxis / chartType。
  */
-function buildDemoChart(type: ChartType): ChartSpec {
-  const channels = ['抖音', '天猫', '京东', '小红书']
-  switch (type) {
-    case 'line':
-      return {
-        type,
-        title: '查询结果趋势（示意）',
-        categories: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'],
-        series: [{ name: '指标值', data: [320, 468, 392, 610, 748, 690, 820] }],
-        demo: true,
-      }
-    case 'pie':
-      return {
-        type,
-        title: '渠道占比（示意）',
-        categories: channels,
-        series: [{ name: '占比', data: [38, 27, 21, 14] }],
-        unit: '%',
-        demo: true,
-      }
-    case 'stat':
-      return {
-        type,
-        title: '查询结果（示意）',
-        categories: ['结果指标'],
-        series: [{ name: '数值', data: [12048] }],
-        unit: '条',
-        demo: true,
-      }
-    case 'table':
-      return {
-        type,
-        title: '明细结果（示意）',
-        categories: ['示例维度 A', '示例维度 B'],
-        series: [{ name: '指标值', data: [128, 96] }],
-        demo: true,
-      }
-    case 'bar':
-    default:
-      return {
-        type: 'bar',
-        title: '渠道分布（示意）',
-        categories: channels,
-        series: [
-          { name: '订单金额', data: [182344, 152001, 98420, 65120] },
-          { name: '订单量', data: [1203, 987, 664, 431] },
-        ],
-        demo: true,
-      }
+function buildChartSpec(
+  type: ChartType,
+  columns: string[],
+  rows: unknown[][],
+  xAxisRaw?: string | null,
+  yAxisRaw?: string | null,
+): ChartSpec | undefined {
+  if (!columns.length || !rows.length) {
+    return undefined
   }
+  const xIndex = resolveIndex(xAxisRaw, columns, 0)
+  const yIndices = resolveYIndices(yAxisRaw, columns)
+  const categories = rows.map((row) => formatCell(row[xIndex]))
+  const series = yIndices.map((index) => ({
+    name: columns[index],
+    data: rows.map((row) => {
+      const value = Number(row[index])
+      return Number.isFinite(value) ? value : 0
+    }),
+  }))
+  if (series.length === 0) {
+    return undefined
+  }
+  return {
+    type,
+    title: type === 'pie' ? '占比分析' : type === 'line' ? '趋势分析' : '查询结果',
+    categories,
+    series,
+  }
+}
+
+function resolveIndex(raw: string | null | undefined, columns: string[], fallback: number): number {
+  if (raw) {
+    const found = columns.indexOf(raw.trim())
+    if (found >= 0) {
+      return found
+    }
+  }
+  return Math.min(fallback, columns.length - 1)
+}
+
+function resolveYIndices(raw: string | null | undefined, columns: string[]): number[] {
+  if (raw) {
+    const indices = raw
+      .split(',')
+      .map((item) => columns.indexOf(item.trim()))
+      .filter((index) => index >= 0)
+    if (indices.length > 0) {
+      return indices
+    }
+  }
+  return columns.length > 1 ? [1] : [0]
+}
+
+function formatCell(value: unknown): string {
+  if (value === null || value === undefined) {
+    return '未知'
+  }
+  return String(value)
 }
 
 async function scrollToBottom() {
@@ -105,6 +133,17 @@ async function scrollToBottom() {
   if (scrollRef.value) {
     scrollRef.value.scrollTop = scrollRef.value.scrollHeight
   }
+}
+
+function buildAnswerContent(result: GenSqlResponse): string {
+  if (result.executionStatus === 'FAILED') {
+    return `执行失败：${result.executionMessage}`
+  }
+  const tables = result.matchedTables?.length
+    ? result.matchedTables.map((table) => `\`${table}\``).join('、')
+    : '（降级全量 Schema）'
+  const retryTip = result.retryCount > 0 ? `\n- 自动纠错：${result.retryCount} 次` : ''
+  return `已生成 SQL 并在真实数据库执行成功。\n\n- 命中表：${tables}\n- 返回行数：${result.rowCount}\n- 耗时：${result.elapsedMs} ms${retryTip}`
 }
 
 async function handleSend() {
@@ -119,19 +158,47 @@ async function handleSend() {
   await scrollToBottom()
 
   try {
-    const result = await genSql(question)
-    const type = normalizeChartType(result.chartType)
-    const tables = result.matchedTables?.length ? result.matchedTables.map((t) => `\`${t}\``).join('、') : '（降级全量 Schema）'
-
-    messages.value.push({
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      content: `已生成 SQL 并通过 **AST 安全沙箱**校验。\n\n- 命中表：${tables}\n- 执行状态：\`${result.executionStatus}\`\n- 说明：${result.executionMessage}`,
-      sql: result.safeSql,
-      chartSpec: type ? buildDemoChart(type) : undefined,
-      executionStatus: result.executionStatus,
-      matchedTables: result.matchedTables,
-    })
+    const result = await genSql(question, props.sessionId)
+    if (result.executionStatus === 'PENDING_AUTH') {
+      messages.value.push({
+        id: crypto.randomUUID(),
+        role: 'assistant',
+        content: result.executionMessage || '检测到写操作，已拦截并等待管理员授权。',
+        sql: result.generatedSql ?? undefined,
+        pendingAuth: {
+          token: result.authToken ?? '',
+          sql: result.generatedSql ?? result.safeSql ?? '',
+          riskLevel: result.riskLevel ?? 'HIGH',
+          riskMessage: result.riskMessage ?? '该操作将变更数据库内容',
+        },
+      })
+    } else if (result.intent === 'CHAT' || result.intent === 'ANSWER') {
+      messages.value.push({
+        id: crypto.randomUUID(),
+        role: 'assistant',
+        content: result.reply || '我是 Chat-to-SQL 数据分析助手，请提出具体的数据分析问题。',
+      })
+    } else {
+      const type = normalizeChartType(result.chartType)
+      const chartSpec =
+        type && result.executionStatus === 'SUCCESS'
+          ? buildChartSpec(type, result.columns, result.rows, result.xAxis, result.yAxis)
+          : undefined
+      messages.value.push({
+        id: crypto.randomUUID(),
+        role: 'assistant',
+        content: buildAnswerContent(result),
+        sql: result.safeSql ?? undefined,
+        chartSpec,
+        insights: result.insights ?? undefined,
+        executionStatus: result.executionStatus,
+        matchedTables: result.matchedTables,
+        error: result.executionStatus === 'FAILED',
+      })
+      if (result.executionStatus === 'SUCCESS') {
+        emit('history-updated')
+      }
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : '生成失败，请稍后重试'
     messages.value.push({
@@ -155,11 +222,65 @@ async function copySql(sql: string) {
   }
 }
 
+const authorizingToken = ref('')
+
+async function authorizeWrite(message: ChatMessage) {
+  const pending = message.pendingAuth
+  if (!pending || message.authResolved || authorizingToken.value) {
+    return
+  }
+  authorizingToken.value = pending.token
+  try {
+    const result = await executeAuthorized(pending.token)
+    message.authResolved = true
+    messages.value.push({
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      content: `已授权执行：${result.message}`,
+      executionStatus: 'SUCCESS',
+    })
+    emit('history-updated')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '授权执行失败')
+  } finally {
+    authorizingToken.value = ''
+  }
+}
+
+function rejectWrite(message: ChatMessage) {
+  if (!message.pendingAuth || message.authResolved) {
+    return
+  }
+  message.authResolved = true
+  messages.value.push({
+    id: crypto.randomUUID(),
+    role: 'assistant',
+    content: '已拒绝该写操作，数据库未发生任何变更。',
+  })
+}
+
 watch(
-  () => props.activeSessionId,
-  () => {
-    messages.value = [welcome]
+  [() => props.activeSessionId, () => props.historyDetail],
+  ([sessionId, detail]) => {
     input.value = ''
+    if (detail && String(detail.id) === sessionId) {
+      const type = normalizeChartType(detail.chartType)
+      const chartSpec = type ? buildChartSpec(type, detail.columns, detail.rows, null, null) : undefined
+      messages.value = [
+        { id: `hist-user-${detail.id}`, role: 'user', content: detail.question },
+        {
+          id: `hist-ai-${detail.id}`,
+          role: 'assistant',
+          content: `历史会话回放：真实执行返回 ${detail.rowCount} 行，耗时 ${detail.elapsedMs} ms。`,
+          sql: detail.sql ?? undefined,
+          chartSpec,
+          insights: detail.insights ?? undefined,
+          executionStatus: 'SUCCESS',
+        },
+      ]
+    } else if (sessionId) {
+      messages.value = [welcome]
+    }
   },
 )
 
@@ -268,6 +389,59 @@ watch(
 
               <!-- 图表装配 -->
               <EChartsWidget v-if="message.chartSpec" :spec="message.chartSpec" />
+
+              <!-- 管理员授权确认卡片 -->
+              <div
+                v-if="message.pendingAuth"
+                class="mt-3 rounded-xl border border-rose-400/30 bg-rose-500/[0.07] p-3.5"
+              >
+                <div class="flex items-center gap-2">
+                  <span
+                    class="rounded-md bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-300"
+                  >
+                    {{ message.pendingAuth.riskLevel }} RISK
+                  </span>
+                  <span class="text-xs font-medium text-rose-200">管理员授权确认</span>
+                </div>
+                <p class="mt-2 text-[11.5px] leading-relaxed text-rose-200/80">
+                  {{ message.pendingAuth.riskMessage }}
+                </p>
+                <pre
+                  class="mt-2 max-h-40 overflow-auto rounded-lg bg-[#040812] p-2.5 font-mono text-[11px] leading-relaxed text-rose-100/90"
+                ><code>{{ message.pendingAuth.sql }}</code></pre>
+                <div class="mt-3 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    class="rounded-lg border border-white/10 px-3 py-1.5 text-[11px] text-slate-300 transition hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-40"
+                    :disabled="message.authResolved || !!authorizingToken"
+                    @click="rejectWrite(message)"
+                  >
+                    拒绝
+                  </button>
+                  <button
+                    type="button"
+                    class="rounded-lg bg-rose-500 px-3 py-1.5 text-[11px] font-medium text-white transition hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-50"
+                    :disabled="message.authResolved || !!authorizingToken"
+                    @click="authorizeWrite(message)"
+                  >
+                    {{ authorizingToken ? '执行中…' : '【管理员授权】点击执行' }}
+                  </button>
+                </div>
+                <p class="mt-2 text-[10px] text-slate-500">
+                  一次性凭证，5 分钟内有效；拒绝或超时后需重新发起请求。
+                </p>
+              </div>
+
+              <!-- 💡 业务洞察 -->
+              <div
+                v-if="message.insights"
+                class="mt-3 rounded-xl border border-amber-300/25 bg-amber-400/[0.06] p-3.5"
+              >
+                <p class="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+                  💡 经营决策与行动建议
+                </p>
+                <div class="markdown-body mt-1.5 text-[12px]" v-html="renderMarkdown(message.insights)" />
+              </div>
             </div>
           </div>
         </div>

@@ -12,16 +12,65 @@ export interface ApiResponse<T> {
 
 export type ChartType = 'line' | 'bar' | 'pie' | 'stat' | 'table'
 
-/** 后端 POST /api/bi/gen-sql 的返回数据 */
+/** POST /api/bi/gen-sql 返回数据 */
 export interface GenSqlResponse {
+  intent: 'DATA' | 'CHAT' | 'ANSWER' | 'WRITE'
   question: string
-  generatedSql: string
-  safeSql: string
-  chartType: ChartType | string
-  executionStatus: string
+  reply: string | null
+  generatedSql: string | null
+  safeSql: string | null
+  chartType: string | null
+  xAxis: string | null
+  yAxis: string | null
+  columns: string[]
+  rows: unknown[][]
+  rowCount: number
+  elapsedMs: number
+  executionStatus: 'SUCCESS' | 'FAILED' | 'CHAT' | 'ANSWERED' | 'PENDING_AUTH'
   executionMessage: string
   matchedTables: string[]
   schemaDegraded: boolean
+  retryCount: number
+  historyId: number | null
+  sessionId: string | null
+  insights: string | null
+  riskLevel: string | null
+  riskMessage: string | null
+  authToken: string | null
+}
+
+export interface SchemaColumn {
+  columnName: string
+  dataType: string
+  comment: string
+}
+
+export interface SchemaTable {
+  tableName: string
+  tableComment: string
+  columns: SchemaColumn[]
+}
+
+export interface HistoryItem {
+  id: number
+  question: string
+  chartType: string | null
+  createTime: string
+  sessionId: string | null
+}
+
+export interface HistoryDetail {
+  id: number
+  question: string
+  sql: string | null
+  chartType: string | null
+  columns: string[]
+  rows: unknown[][]
+  rowCount: number
+  elapsedMs: number
+  createTime: string
+  sessionId: string | null
+  insights: string | null
 }
 
 export interface ChartSeries {
@@ -29,19 +78,18 @@ export interface ChartSeries {
   data: number[]
 }
 
-/** 前端图表装配描述（阶段四：后端尚未返回结果集，使用标注为模拟的示意数据） */
+/** 前端图表装配描述（由真实结果集构建） */
 export interface ChartSpec {
   type: ChartType
   title: string
   categories: string[]
   series: ChartSeries[]
   unit?: string
-  demo?: boolean
 }
 
 const http = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL ?? '',
-  timeout: 90_000,
+  timeout: 120_000,
   headers: { 'Content-Type': 'application/json' },
 })
 
@@ -57,16 +105,45 @@ http.interceptors.response.use(
   },
 )
 
-/**
- * 调用后端生成安全 SQL。
- *
- * 链路：Schema RAG → 大模型生成 → AST 安全沙箱（自动 LIMIT 100）→ 返回结果。
- */
-export async function genSql(question: string): Promise<GenSqlResponse> {
-  const { data } = await http.post<ApiResponse<GenSqlResponse>>('/api/bi/gen-sql', { question })
+async function unwrap<T>(promise: Promise<{ data: ApiResponse<T> }>): Promise<T> {
+  const { data } = await promise
   if (data.code !== 0) {
-    ElMessage.error(data.message || '生成 SQL 失败')
-    throw new Error(data.message || '生成 SQL 失败')
+    ElMessage.error(data.message || '请求失败')
+    throw new Error(data.message || '请求失败')
   }
   return data.data
+}
+
+/** 自然语言 → 安全 SQL → 真实执行结果（携带会话上下文） */
+export function genSql(question: string, sessionId?: string): Promise<GenSqlResponse> {
+  return unwrap(http.post<ApiResponse<GenSqlResponse>>('/api/bi/gen-sql', { question, sessionId }))
+}
+
+/** 管理员授权后执行写操作 */
+export function executeAuthorized(token: string): Promise<{
+  success: boolean
+  message: string
+  affectedRows: number
+}> {
+  return unwrap(
+    http.post<ApiResponse<{ success: boolean; message: string; affectedRows: number }>>(
+      '/api/bi/execute-authorized',
+      { token },
+    ),
+  )
+}
+
+/** 当前库真实 Schema 树 */
+export function fetchSchema(): Promise<SchemaTable[]> {
+  return unwrap(http.get<ApiResponse<SchemaTable[]>>('/api/bi/schema'))
+}
+
+/** 历史会话列表 */
+export function fetchHistory(limit = 20): Promise<HistoryItem[]> {
+  return unwrap(http.get<ApiResponse<HistoryItem[]>>('/api/bi/history', { params: { limit } }))
+}
+
+/** 历史会话详情（含真实结果集） */
+export function fetchHistoryDetail(id: number): Promise<HistoryDetail> {
+  return unwrap(http.get<ApiResponse<HistoryDetail>>(`/api/bi/history/${id}`))
 }

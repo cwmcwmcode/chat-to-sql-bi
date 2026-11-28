@@ -471,3 +471,85 @@ data: {"status":"success","historyId":1024,"traceId":"b7f1c2d3e4a5","totalCostMs
 1. 字段新增为向后兼容变更，可直接发版；字段删除 / 重命名 / 类型变更视为破坏性变更，需升版本号并同步本文件与前端类型定义。
 2. 事件名、事件顺序、`done` 唯一性属于强契约，修改须走文档评审。
 3. 安全相关错误码（`3xxx`）不得复用含义，新增规则须新增码值。
+
+---
+
+## 8. V2 契约增量（当前实现以此节为准）
+
+V2 已将 `gen-sql` 从"生成即返回"升级为"生成 → 校验 → 真实执行 → 自动纠错"，并新增意图路由与真实 Schema / 历史接口。与上文早期 SSE 契约冲突处，以本节同步 JSON 契约为准。
+
+### 8.1 `POST /api/bi/gen-sql` 响应字段
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `intent` | string | `DATA` / `CHAT` |
+| `reply` | string \| null | `CHAT` 意图的引导回复（不生成 SQL） |
+| `generatedSql` | string \| null | 模型原始 SQL |
+| `safeSql` | string \| null | AST 沙箱放行后的最终 SQL（LIMIT ≤ 100） |
+| `chartType` | string \| null | `line / bar / pie / table` |
+| `xAxis` / `yAxis` | string \| null | 图表类目轴 / 数值轴字段（多指标逗号分隔） |
+| `columns` | string[] | 真实结果列 |
+| `rows` | array[] | 真实结果行（≤ 100） |
+| `rowCount` / `elapsedMs` | number | 行数与执行耗时 |
+| `executionStatus` | string | `SUCCESS` / `FAILED` / `CHAT` |
+| `executionMessage` | string | 成功摘要或失败原因（含纠错次数） |
+| `retryCount` | number | Self-Correction 次数（0~2） |
+| `historyId` | number \| null | 落库后的历史 ID |
+
+执行约束：真实连接 `chat_to_sql_bi`；查询超时 15s；最多返回 100 行；仅执行经沙箱放行的单条 SELECT；执行抛错时携带错误信息回喂模型，最多修正 2 次。
+
+### 8.2 `GET /api/bi/schema`
+
+返回 `SchemaTable[]`：`tableName`、`tableComment`、`columns[{columnName, dataType, comment}]`，数据源为 `information_schema`（当前库真实结构）。对应前端侧边栏 Schema Tree。
+
+### 8.3 `GET /api/bi/history?limit=20`
+
+返回历史会话列表：`[{id, question, chartType, createTime}]`，按 ID 倒序；`limit` 取值 1~50。
+
+### 8.4 `GET /api/bi/history/{id}`
+
+返回历史详情：`{id, question, sql, chartType, columns, rows, rowCount, elapsedMs, createTime}`；不存在返回 HTTP 404 / `1004`。
+
+### 8.5 传输方式说明
+
+当前 `gen-sql` 为同步 JSON；`docs/API.md §3.2` 的 SSE 事件协议仍未实现，待后续阶段以独立端点（如 `/api/bi/gen-sql/stream`）落地，避免破坏现有契约。
+
+---
+
+## 9. V3 契约增量（多轮上下文 / 业务洞察 / 管理员授权）
+
+### 9.1 `POST /api/bi/gen-sql` 请求
+
+```json
+{ "question": "哪一个最高", "sessionId": "new-2f1c..." }
+```
+
+`sessionId` 必填于前端（后端为空时降级为 `default-session`）。后端按 `sessionId` 读取最近 4 条含 SQL 的历史，拼入 Prompt 以支持追问指代。
+
+### 9.2 响应新增字段
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `sessionId` | string | 本次会话 ID |
+| `insights` | string \| null | 💡 经营决策与行动建议（3~5 条，引用真实数字） |
+| `riskLevel` | string \| null | `LOW / MEDIUM / HIGH / CRITICAL` |
+| `riskMessage` | string \| null | 写操作风险说明 |
+| `authToken` | string \| null | 一次性授权凭证 |
+| `intent` | string | 扩展为 `DATA / CHAT / ANSWER / WRITE` |
+| `executionStatus` | string | 扩展为 `SUCCESS / FAILED / CHAT / ANSWERED / PENDING_AUTH` |
+
+- `ANSWER`：追问可直接依据会话结果回答，`sql` 为空、`reply` 为答案；
+- `PENDING_AUTH`：检测到写操作，不执行、不落历史，返回 `generatedSql + riskLevel + riskMessage + authToken`。
+
+### 9.3 `POST /api/bi/execute-authorized`
+
+请求：`{ "token": "e8eff55f..." }`
+
+| 情况 | HTTP | code |
+| --- | --- | --- |
+| 执行成功 | 200 | 0，`data={success, message, affectedRows}` |
+| 凭证无效 / 已使用 / 过期（5 分钟） | 400 | 1005 |
+| 授权语句非 INSERT/UPDATE/DELETE（如 DROP/TRUNCATE/ALTER） | 403 | 3001 |
+| 数据库执行失败 | 503 | 5001 |
+
+授权白名单仅允许单条 `INSERT / UPDATE / DELETE`；DDL 即使授权也一律拒绝。凭证消费即失效，不可重放。

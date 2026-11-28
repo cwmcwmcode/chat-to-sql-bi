@@ -21,6 +21,9 @@ public class BiChatHistory {
     @TableField("user_id")
     private Long userId;
 
+    @TableField("session_id")
+    private String sessionId;
+
     @TableField("user_question")
     private String userQuestion;
 

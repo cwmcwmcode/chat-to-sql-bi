@@ -1,17 +1,25 @@
 package com.example.chattsql.service;
 
+import com.example.chattsql.dto.AuthorizedExecutionResponse;
 import com.example.chattsql.dto.GenSqlResponse;
+import com.example.chattsql.dto.HistoryItem;
+import com.example.chattsql.dto.SchemaTable;
+
+import java.util.List;
 
 /**
- * BI 核心服务：Schema RAG 召回 + Text-to-SQL 编排 + 安全沙箱闭环。
+ * BI 核心服务：意图路由 + 多轮上下文 + Schema RAG + Text-to-SQL + AST 安全 +
+ * 真实执行 + 自我纠错 + 业务洞察 + 写操作授权。
  */
 public interface BiService {
 
-    /**
-     * 将自然语言问题转换为安全可执行的 SQL。
-     *
-     * @param question 用户问题
-     * @return 生成结果（含安全 SQL、图表类型建议、执行状态）
-     */
-    GenSqlResponse generateSql(String question);
+    GenSqlResponse generateSql(String question, String sessionId);
+
+    AuthorizedExecutionResponse executeAuthorized(String token);
+
+    List<SchemaTable> getSchemaTree();
+
+    List<HistoryItem> getHistory(int limit);
+
+    HistoryItem.HistoryDetail getHistoryDetail(long id);
 }

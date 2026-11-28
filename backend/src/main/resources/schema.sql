@@ -67,13 +67,15 @@ CREATE TABLE `bi_chat_history`
 (
     `id`               BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键ID',
     `user_id`          BIGINT       NOT NULL COMMENT '提问用户ID（逻辑关联 sys_user.id）',
+    `session_id`       VARCHAR(64)  NULL COMMENT '会话ID（多轮上下文关联）',
     `user_question`    VARCHAR(500) NOT NULL COMMENT '用户自然语言问题',
     `generated_sql`    TEXT         NULL COMMENT '大模型生成的 SQL（已通过 SqlGuard 安全校验）',
     `execution_result` JSON         NULL COMMENT 'SQL 执行结果（JSON：列定义、数据行、行数、耗时）',
     `chart_type`       VARCHAR(32)  NULL COMMENT '图表类型建议（line/bar/pie/stat/table）',
     `create_time`      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     PRIMARY KEY (`id`),
-    KEY `idx_bch_user_time` (`user_id`, `create_time`)
+    KEY `idx_bch_user_time` (`user_id`, `create_time`),
+    KEY `idx_bch_session` (`session_id`, `create_time`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_0900_ai_ci COMMENT ='BI 对话历史表';

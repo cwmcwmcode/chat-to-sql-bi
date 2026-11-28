@@ -2,8 +2,12 @@ package com.example.chattsql.controller;
 
 import cn.hutool.core.util.StrUtil;
 import com.example.chattsql.dto.ApiResponse;
+import com.example.chattsql.dto.AuthorizedExecutionRequest;
+import com.example.chattsql.dto.AuthorizedExecutionResponse;
 import com.example.chattsql.dto.GenSqlRequest;
 import com.example.chattsql.dto.GenSqlResponse;
+import com.example.chattsql.dto.HistoryItem;
+import com.example.chattsql.dto.SchemaTable;
 import com.example.chattsql.exception.SchemaMetadataEmptyException;
 import com.example.chattsql.service.BiService;
 import org.slf4j.Logger;
@@ -11,10 +15,15 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 /**
  * BI 对外接口。
@@ -50,7 +59,8 @@ public class BiController {
         }
 
         try {
-            return ResponseEntity.ok(ApiResponse.ok(biService.generateSql(question)));
+            return ResponseEntity.ok(ApiResponse.ok(
+                    biService.generateSql(question, request.sessionId())));
         } catch (SecurityException e) {
             log.warn("SQL 被安全沙箱拦截：{}", e.getMessage());
             return ResponseEntity.unprocessableEntity()
@@ -69,6 +79,48 @@ public class BiController {
             log.error("生成 SQL 失败", e);
             return ResponseEntity.internalServerError()
                     .body(ApiResponse.error(9001, "生成 SQL 失败：" + e.getMessage()));
+        }
+    }
+
+    /** 当前库真实表结构与字段注释。 */
+    @GetMapping("/schema")
+    public ApiResponse<List<SchemaTable>> schema() {
+        return ApiResponse.ok(biService.getSchemaTree());
+    }
+
+    /** 历史会话列表（按时间倒序）。 */
+    @GetMapping("/history")
+    public ApiResponse<List<HistoryItem>> history(
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return ApiResponse.ok(biService.getHistory(limit));
+    }
+
+    /** 历史会话详情（含真实结果集）。 */
+    @GetMapping("/history/{id}")
+    public ResponseEntity<ApiResponse<HistoryItem.HistoryDetail>> historyDetail(@PathVariable("id") long id) {
+        try {
+            return ResponseEntity.ok(ApiResponse.ok(biService.getHistoryDetail(id)));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.error(1004, e.getMessage()));
+        }
+    }
+
+    /**
+     * 管理员授权后执行待授权的写操作（一次性凭证，消费即失效）。
+     */
+    @PostMapping("/execute-authorized")
+    public ResponseEntity<ApiResponse<AuthorizedExecutionResponse>> executeAuthorized(
+            @RequestBody AuthorizedExecutionRequest request) {
+        try {
+            return ResponseEntity.ok(ApiResponse.ok(biService.executeAuthorized(request.token())));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(1005, e.getMessage()));
+        } catch (SecurityException e) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiResponse.error(3001, "授权执行被安全沙箱拒绝：" + e.getMessage()));
+        } catch (DataAccessException e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(ApiResponse.error(5001, "授权执行失败：" + e.getMostSpecificCause().getMessage()));
         }
     }
 }
